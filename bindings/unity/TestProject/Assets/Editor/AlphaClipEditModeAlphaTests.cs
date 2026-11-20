@@ -161,7 +161,8 @@ namespace AlphaClip.Tests
             try
             {
                 foreach (var c in new[] { ("{\"schema\":1,", AcStatus.ErrFormat), ("{\"schema\":2,\"alpha_mode\":\"opaque\"}", AcStatus.ErrUnsupported),
-                                          ("{\"schema\":1,\"alpha_mode\":\"keyed\"}", AcStatus.ErrUnsupported),
+                                          ("{\"schema\":1,\"alpha_mode\":\"keyed\"}", AcStatus.ErrFormat),
+                                          ("{\"schema\":1,\"alpha_mode\":\"native_alpha\",\"edge\":{\"shrink\":3}}", AcStatus.ErrUnsupported),
                                           ("{\"schema\":1,\"alpha_mode\":\"packed_right\"}", AcStatus.ErrFormat) })
                 {
                     try

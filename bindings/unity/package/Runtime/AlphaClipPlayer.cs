@@ -61,6 +61,8 @@ namespace AlphaClip
         PackedBottom = 2,
         /// <summary>WebM alpha stream (BlockAdditional): the core returns it as a fourth plane.</summary>
         NativeAlpha = 3,
+        /// <summary>The picture was shot against a plain screen: colour and alpha come from a lookup table the core builds from the sidecar.</summary>
+        Keyed = 4,
     }
 
     public readonly struct AlphaClipInfo
@@ -76,7 +78,7 @@ namespace AlphaClip
         /// <summary>True when the core delivers a fourth (alpha) plane with every frame: NativeAlpha only.</summary>
         public readonly bool HasAlphaPlane;
         public readonly AlphaClipAlphaMode AlphaMode;
-        /// <summary>The sidecar says the colour in the video is already multiplied by alpha.</summary>
+        /// <summary>The colour the shader works with is already multiplied by alpha: what the sidecar says about the video, and always true for a keyed clip.</summary>
         public readonly bool Premultiplied;
         /// <summary>What the sidecar says: 0 = not given (the component's setting applies), 1 = limited, 2 = full.</summary>
         public readonly int ColorRange;
@@ -86,6 +88,10 @@ namespace AlphaClip
         public readonly bool LoopHint;
         public readonly long PacketCount;
         public readonly long LoopPeriodUs;
+        /// <summary>The sidecar's "edge" values: pixels the edge is moved inwards, pixels it is softened over, and how much of an isolated speck is removed (0..1).</summary>
+        public readonly float EdgeShrink, EdgeFeather, EdgeDenoise;
+        /// <summary>True when the picture goes through the edge pass (any of the three values is set and the clip is not opaque).</summary>
+        public readonly bool EdgePass;
 
         internal AlphaClipInfo(AcInfo i)
         {
@@ -104,6 +110,10 @@ namespace AlphaClip
             LoopHint = i.LoopHint != 0;
             PacketCount = i.PacketCount;
             LoopPeriodUs = i.LoopPeriodUs;
+            EdgeShrink = i.EdgeShrink;
+            EdgeFeather = i.EdgeFeather;
+            EdgeDenoise = i.EdgeDenoise;
+            EdgePass = AlphaClipPlayer.EdgePassOn(i);
         }
     }
 
@@ -128,8 +138,8 @@ namespace AlphaClip
     /// Plays a VP9/WebM clip with the AlphaClip core. The core decodes on its own thread; every Unity frame this
     /// component asks it for the newest frame that is due, uploads the Y/U/V planes as R8 textures and converts
     /// them to RGB with a shader into <see cref="Output"/>, an ordinary RenderTexture that any material, RawImage
-    /// or camera can use. A clip with transparency (native alpha stream, or a picture with its alpha packed beside it,
-    /// described by the clip's sidecar) produces PREMULTIPLIED RGBA: show it with a premultiplied blend
+    /// or camera can use. A clip with transparency (native alpha stream, a picture with its alpha packed beside it, or
+    /// a picture shot against a plain screen and keyed with a lookup table, as the clip's sidecar says) produces PREMULTIPLIED RGBA: show it with a premultiplied blend
     /// (Blend One OneMinusSrcAlpha), e.g. the AlphaClip/UnlitPremultiplied and AlphaClip/UIPremultiplied shaders
     /// (see <see cref="AlphaClipMaterials"/>), not with a straight-alpha shader.
     /// </summary>
@@ -169,6 +179,9 @@ namespace AlphaClip
         private static readonly int YuvCoeffId = Shader.PropertyToID("_YuvCoeff");
         private static readonly int ChromaShiftId = Shader.PropertyToID("_ChromaShift");
         private static readonly int LinearOutputId = Shader.PropertyToID("_LinearOutput");
+        private static readonly int LutTexId = Shader.PropertyToID("_LutTex");
+        private static readonly int EdgeWeightsId = Shader.PropertyToID("_EdgeWeights");
+        private static readonly int EdgeDenoiseId = Shader.PropertyToID("_EdgeDenoise");
 
         private IntPtr m_player;
         private IntPtr m_nativeData;   // the core does not copy the bytes of ac_open_memory: we own them until ac_close
@@ -177,6 +190,9 @@ namespace AlphaClip
         private Vector4 m_contentRect, m_chromaClamp;
         private RenderTexture m_output;
         private Material m_material;
+        private Texture2D m_lut;          // keyed clips: the colour lookup table (1024 x 32 RGBA)
+        private RenderTexture m_pre;      // with the edge pass: what the first pass draws (encoded values, never sRGB)
+        private Material m_edgeMaterial;
         private bool m_playing;
         private bool m_loading;
         private bool m_ended;
@@ -519,7 +535,14 @@ namespace AlphaClip
             SafeDestroy(ref m_u);
             SafeDestroy(ref m_v);
             SafeDestroy(ref m_a);
+            SafeDestroy(ref m_lut);
             SafeDestroy(ref m_material);
+            SafeDestroy(ref m_edgeMaterial);
+            if (m_pre != null)
+            {
+                m_pre.Release();
+                SafeDestroy(ref m_pre);
+            }
             m_info = default;   // the sidecar's matrix / range no longer apply
             if (m_output != null)
             {
@@ -639,6 +662,42 @@ namespace AlphaClip
             }
             m_material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave, name = "AlphaClip YuvToRgb" };
 
+            if (m_info.LutSize != 0)
+            {
+                // A keyed clip: the table the core built from the sidecar. Data, not colours: linear, no mipmaps; the
+                // shader relies on the bilinear filter inside a slice.
+                IntPtr rgba = AcNative.GetLut(player, out int lw, out int lh);
+                m_lut = new Texture2D(lw, lh, TextureFormat.RGBA32, false, true)
+                {
+                    name = "AlphaClip lookup table",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                };
+                m_lut.LoadRawTextureData(rgba, lw * lh * 4);
+                m_lut.Apply(false, true);
+            }
+            if (EdgePassOn(m_info))
+            {
+                Shader edge = Resources.Load<Shader>("AlphaClip/Edge");
+                if (edge == null)
+                {
+                    throw new InvalidOperationException("AlphaClip: the edge shader (Resources/AlphaClip/Edge) was not found");
+                }
+                m_edgeMaterial = new Material(edge) { hideFlags = HideFlags.HideAndDontSave, name = "AlphaClip Edge" };
+                // The first pass then draws encoded values into this target (never sRGB, whatever the project's colour
+                // space) and the edge pass reads it texel by texel.
+                m_pre = new RenderTexture(pw, ph, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
+                {
+                    name = "AlphaClip first pass",
+                    hideFlags = HideFlags.HideAndDontSave,
+                    useMipMap = false,
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                };
+                m_pre.Create();
+            }
+
             // Default read/write: an sRGB target in a Linear colour-space project (the shader then outputs linear values).
             // The size is the picture's, not the coded frame's (they differ in the packed modes).
             m_output = new RenderTexture(pw, ph, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Default)
@@ -716,8 +775,31 @@ namespace AlphaClip
             m_material.SetVector(YuvRangeId, new Vector4(offset, lumaScale, chromaScale, 0f));
             m_material.SetVector(YuvCoeffId, coeff);
             m_material.SetVector(ChromaShiftId, new Vector4(chromaSiting == ChromaSiting.Left ? 0.25f : 0f, 0f, 0f, 0f));
-            m_material.SetFloat(LinearOutputId, QualitySettings.activeColorSpace == ColorSpace.Linear ? 1f : 0f);
-            Graphics.Blit(m_y, m_output, m_material);   // _MainTex = the Y plane
+            float linear = QualitySettings.activeColorSpace == ColorSpace.Linear ? 1f : 0f;
+            if (m_lut != null)
+            {
+                m_material.SetTexture(LutTexId, m_lut);
+            }
+            if (m_edgeMaterial == null)
+            {
+                m_material.SetFloat(LinearOutputId, linear);
+                Graphics.Blit(m_y, m_output, m_material);   // _MainTex = the Y plane
+                return;
+            }
+            // With the edge pass: encoded values into the intermediate target, then the edge pass into Output (it does
+            // the conversion to linear itself).
+            m_material.SetFloat(LinearOutputId, 0f);
+            Graphics.Blit(m_y, m_pre, m_material);
+            m_edgeMaterial.SetVector(EdgeWeightsId, new Vector4(m_info.EdgeWeight0, m_info.EdgeWeight1, m_info.EdgeWeight2, 0f));
+            m_edgeMaterial.SetFloat(EdgeDenoiseId, m_info.EdgeDenoise);
+            m_edgeMaterial.SetFloat(LinearOutputId, linear);
+            Graphics.Blit(m_pre, m_output, m_edgeMaterial);
+        }
+
+        /// <summary>The rule every binding uses: the edge pass runs when the core's weights or denoise say so (never for an opaque clip).</summary>
+        internal static bool EdgePassOn(AcInfo i)
+        {
+            return i.AlphaMode != 0 && (i.EdgeWeight0 < 1f || i.EdgeDenoise > 0f);
         }
 
         private static void SafeDestroy<T>(ref T obj) where T : Object

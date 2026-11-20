@@ -8,7 +8,8 @@
 //   POST <sink>/result?name=N&width=W&height=H&pts=P   body: RGBA bytes, rows top first
 //   POST <sink>/done            {"gl": {...}, "userAgent", "errors": [...], "fatal": null | text}
 // job: {name, clip, meta: sidecar text | null, at_us, linear, default_matrix: 'bt601'|'bt709',
-//       default_full_range, chroma_shift, want_output,
+//       default_full_range, chroma_shift, want_output, want_pre (the first pass when the edge pass follows it),
+//       source (the picture as it is in the file: no keying, no edge pass),
 //       scene: null | {bg: [r,g,b], blend: 'premultiplied'|'straight', zoom, filter: 'linear'|'nearest', view_mode}}
 import { Renderer, effectiveMatrix, effectiveFullRange } from './renderer.js';
 import * as api from './api.js';
@@ -33,9 +34,13 @@ async function run() {
   if (!/^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(sink)) throw new Error('give ?sink=http://127.0.0.1:<port>');
   const report = { gl: null, userAgent: navigator.userAgent, errors: [], fatal: null, jobs: 0 };
   try {
-    const shader = await fetch('shaders/alphaclip_yuv_to_rgba.frag.glsl');
-    if (!shader.ok) throw new Error('cannot load the shader');
-    const renderer = new Renderer(document.getElementById('view'), await shader.text());
+    const sources = [];
+    for (const name of ['shaders/alphaclip_yuv_to_rgba.frag.glsl', 'shaders/alphaclip_edge.frag.glsl']) {
+      const shader = await fetch(name);
+      if (!shader.ok) throw new Error('cannot load the shader ' + name);
+      sources.push(await shader.text());
+    }
+    const renderer = new Renderer(document.getElementById('view'), sources[0], sources[1]);
     report.gl = renderer.describe();
     const plan = await (await fetch(sink + '/jobs')).json();
 
@@ -52,6 +57,7 @@ async function run() {
         if (meta !== openedWith) {
           info = (await api.openClip(clipId, meta)).info;
           renderer.setClip(info);
+          if (info.lut_size) renderer.setLut(await api.fetchLut(clipId));
           openedWith = meta;
         }
         const frame = await api.fetchFrame(clipId, { at_us: job.at_us });
@@ -60,9 +66,14 @@ async function run() {
         renderer.drawOutput({
           matrix: effectiveMatrix(info, job.default_matrix),
           fullRange: effectiveFullRange(info, job.default_full_range),
-          chromaShift: job.chroma_shift, linear: !!job.linear,
+          chromaShift: job.chroma_shift, linear: !!job.linear, source: !!job.source,
         });
         if (job.want_output) await sendPixels(job.name + '.output', renderer.readOutput(), frame.pts);
+        if (job.want_pre) {
+          const pre = renderer.readPre();
+          if (!pre) throw new Error('the edge pass did not run');
+          await sendPixels(job.name + '.pre', pre, frame.pts);
+        }
         if (job.scene) {
           const zoom = job.scene.zoom || 1;
           const w = info.content_w * zoom, h = info.content_h * zoom;

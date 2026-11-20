@@ -31,7 +31,7 @@ namespace AlphaClip
     }
 
     // The three structs cross the ABI by layout. The C++ side locks it with static_asserts
-    // (core/src/api.cpp: 80 / 72 / 40 bytes on 64-bit targets); AcNative.CheckLayout() verifies it again at runtime.
+    // (core/src/api.cpp: 104 / 72 / 40 bytes on 64-bit targets); AcNative.CheckLayout() verifies it again at runtime.
     [StructLayout(LayoutKind.Sequential)]
     internal struct AcInfo
     {
@@ -41,13 +41,15 @@ namespace AlphaClip
         public int HasAlphaPlane;
         public long PacketCount;
         public long LoopPeriodUs;
-        public int AlphaMode;       // ac_alpha_mode: 0 opaque, 1 packed_right, 2 packed_bottom, 3 native_alpha
-        public int Premultiplied;
+        public int AlphaMode;       // ac_alpha_mode: 0 opaque, 1 packed_right, 2 packed_bottom, 3 native_alpha, 4 keyed
+        public int Premultiplied;   // the colour the shader works with is already multiplied by alpha (always 1 when keyed)
         public int ColorRange;      // 0 unspecified, 1 limited, 2 full
         public int Matrix;          // 0 unspecified, 1 bt601, 2 bt709
         public int LoopHint;
         public int AlphaX, AlphaY;  // packed modes: top-left of the alpha image in the coded frame
-        public int Reserved;
+        public int LutSize;         // keyed: 32 (the lookup table of ac_get_lut), otherwise 0
+        public float EdgeShrink, EdgeFeather, EdgeDenoise;      // the sidecar's "edge" (0 when off or opaque)
+        public float EdgeWeight0, EdgeWeight1, EdgeWeight2;     // what the edge pass mixes (1, 0, 0 when off)
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -77,6 +79,7 @@ namespace AlphaClip
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] private static extern int ac_open_memory(IntPtr data, UIntPtr len, byte[] metaJson, out IntPtr player);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] private static extern int ac_open_file(byte[] utf8Path, byte[] metaJson, out IntPtr player);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] private static extern int ac_get_info(IntPtr player, out AcInfo info);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] private static extern int ac_get_lut(IntPtr player, out IntPtr rgba, out int width, out int height);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] private static extern int ac_seek(IntPtr player, long ptsUs);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] private static extern int ac_set_queue_depth(IntPtr player, int depth);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] private static extern int ac_start(IntPtr player);
@@ -95,10 +98,10 @@ namespace AlphaClip
 
         public static void CheckLayout()
         {
-            if (Marshal.SizeOf<AcInfo>() != 80 || Marshal.SizeOf<AcFrame>() != 72 || Marshal.SizeOf<AcStats>() != 40)
+            if (Marshal.SizeOf<AcInfo>() != 104 || Marshal.SizeOf<AcFrame>() != 72 || Marshal.SizeOf<AcStats>() != 40)
             {
                 throw new InvalidOperationException(
-                    "AlphaClip: the managed struct layout does not match the native ABI (expected 80/72/40 bytes, got " +
+                    "AlphaClip: the managed struct layout does not match the native ABI (expected 104/72/40 bytes, got " +
                     Marshal.SizeOf<AcInfo>() + "/" + Marshal.SizeOf<AcFrame>() + "/" + Marshal.SizeOf<AcStats>() + ").");
             }
         }
@@ -148,6 +151,13 @@ namespace AlphaClip
         {
             Check(ac_get_info(player, out AcInfo info), player, "ac_get_info");
             return info;
+        }
+
+        /// <summary>The colour lookup table of a keyed clip: width x height RGBA bytes owned by the player (valid until Close).</summary>
+        public static IntPtr GetLut(IntPtr player, out int width, out int height)
+        {
+            Check(ac_get_lut(player, out IntPtr rgba, out width, out height), player, "ac_get_lut");
+            return rgba;
         }
 
         public static void Seek(IntPtr player, long ptsUs) => Check(ac_seek(player, ptsUs), player, "ac_seek");

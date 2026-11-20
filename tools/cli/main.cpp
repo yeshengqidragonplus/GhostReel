@@ -55,13 +55,17 @@ namespace cli {
 int Usage() {
   std::fprintf(stderr,
                "usage:\n"
-               "  alphaclip encode  <input> --out <clip.webm> [--mode auto|native_alpha|packed_right|packed_bottom|opaque]\n"
+               "  alphaclip encode  <input> --out <clip.webm> [--mode auto|native_alpha|packed_right|packed_bottom|opaque|keyed]\n"
                "                    [--straight] [--fps N] [--crf N] [--gop N] [--matrix bt601|bt709] [--range limited|full]\n"
                "                    [--loop] [--cpu-used N] [--threads N] [--ffmpeg <file or folder>] [--force]\n"
                "                    [--no-verify] [--quiet] [--verbose]\n"
                "  alphaclip inspect <clip.webm> [--meta <clip.acmeta.json> | --no-meta]\n"
                "  alphaclip verify  <clip.webm> [--meta <clip.acmeta.json> | --no-meta] [--ffmpeg <file or folder> | --no-ffmpeg]\n"
                "  alphaclip preview [<clip.webm>] [--meta <clip.acmeta.json> | --no-meta] [--port N] [--no-open]\n"
+               "  alphaclip key     <clip.webm> [--key-color R,G,B|auto] [--floor X|auto] [--ceil X|auto] [--gamma X]\n"
+               "                    [--balance X|auto] [--despill X] [--shrink X] [--feather X] [--denoise X]\n"
+               "                    [--matrix bt601|bt709] [--range limited|full] [--meta <json> | --no-meta]\n"
+               "                    [--out <json>] [--force] [--print] [--frames N] [--dump-lut <file>]\n"
                "  alphaclip info    <clip.webm> [--meta <clip.acmeta.json>]\n"
                "  alphaclip decode  <clip.webm> --out <raw.yuv> [--seek-us N] [--frames N] [--meta <json>]\n"
                "  alphaclip play    <clip.webm> --out <raw.yuv> [--meta <json>] [--clock-step-us N] [--depth N]\n"
@@ -107,6 +111,7 @@ const char* AlphaModeName(int mode) {
     case AC_ALPHA_PACKED_RIGHT: return "packed_right";
     case AC_ALPHA_PACKED_BOTTOM: return "packed_bottom";
     case AC_ALPHA_NATIVE: return "native_alpha";
+    case AC_ALPHA_KEYED: return "keyed";
     default: return "unknown";
   }
 }
@@ -447,5 +452,6 @@ int main(int argc, char** argv) {
   if (argc >= 3 && std::strcmp(argv[1], "verify") == 0) return cli::CmdVerify(argc, argv);
   if (argc >= 3 && std::strcmp(argv[1], "encode") == 0) return cli::CmdEncode(argc, argv);
   if (argc >= 2 && std::strcmp(argv[1], "preview") == 0) return cli::CmdPreview(argc, argv);
+  if (argc >= 3 && std::strcmp(argv[1], "key") == 0) return cli::CmdKey(argc, argv);
   return Usage();
 }

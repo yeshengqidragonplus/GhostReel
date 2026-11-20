@@ -1,6 +1,6 @@
 # AlphaClip(暂定名)— 跨引擎透明视频插件:需求与设计方案
 
-- 状态:**草案 v0.2**(v0.1 于 2026-11-04;v0.2 于 2026-11-05 按 [M0 结论](../docs/m0-conclusion.md)修订,改动处都标了「M0」;M1 完成后又在 §7.2、§11、§13.1 补了「M1」标注,见 [M1 结论](../docs/m1-conclusion.md);M2 完成后在 §9.1、§11、§13 补了「M2」标注,见 [M2 结论](../docs/m2-conclusion.md);M3 完成后在 §3、§9.1、§11、§13 补了「M3」标注,见 [M3 结论](../docs/m3-conclusion.md);M4 完成后在 §6.3、§7.2、§8.2、§9.1、§11、§13.1 补了「M4」标注,见 [M4 结论](../docs/m4-conclusion.md);M5 完成后在 §3.3、§11、§13.1 补了「M5」标注,见 [M5 结论](../docs/m5-conclusion.md);M6 实现后在 §3.3、§8.3、§11、§13.1、附录 B 补了「M6」标注,见 [M6 结论](../docs/m6-conclusion.md))
+- 状态:**草案 v0.2**(v0.1 于 2026-11-04;v0.2 于 2026-11-05 按 [M0 结论](../docs/m0-conclusion.md)修订,改动处都标了「M0」;M1 完成后又在 §7.2、§11、§13.1 补了「M1」标注,见 [M1 结论](../docs/m1-conclusion.md);M2 完成后在 §9.1、§11、§13 补了「M2」标注,见 [M2 结论](../docs/m2-conclusion.md);M3 完成后在 §3、§9.1、§11、§13 补了「M3」标注,见 [M3 结论](../docs/m3-conclusion.md);M4 完成后在 §6.3、§7.2、§8.2、§9.1、§11、§13.1 补了「M4」标注,见 [M4 结论](../docs/m4-conclusion.md);M5 完成后在 §3.3、§11、§13.1 补了「M5」标注,见 [M5 结论](../docs/m5-conclusion.md);M6 实现后在 §3.3、§8.3、§11、§13.1、附录 B 补了「M6」标注,见 [M6 结论](../docs/m6-conclusion.md);M7 实现后在 §3.3、§6.3、§8.2、§8.4、§11、§13.1、附录 B 补了「M7」标注,见 [M7 结论](../docs/m7-conclusion.md))
 - 用途:作为新项目的起点文档。新项目里把本文件放进 `docs/`,让 Claude 先读它再动手。
 - 开发节奏:**小步慢做,每个里程碑独立可验证、可随时暂停**(见第 11 节)。
 - 范围:一套 C++ 核心 + Unity / Godot 4 / Cocos Creator 3.x 三个薄绑定 + 离线制作工具。
@@ -90,6 +90,10 @@
 > **M6(2026-11-15 实现并定稿):** TR-4 做成了 `alphaclip preview [clip.webm]`(见 `docs/m6-notes.md`):exe 里起一个只监听 127.0.0.1 的小服务,用原生核心解码,
 > 页面(WebGL2,嵌在 exe 里)按引擎的两步画出来。可以拖入文件、切换背景色和棋盘格、缩放、切 Gamma / Linear、改 sidecar 的字段并导出;
 > "调参数"目前只有 sidecar 的字段和默认的矩阵 / 范围 / 色度位置,抠图和边缘参数要等 M7。与"本地预览页"的字面差异:页面离不开 exe(没有做 WebAssembly 核心)。
+>
+> **M7(2026-11-20 实现并定稿,质量指标部分达到):** TR-5 做成了 `alphaclip key <clip.webm>`(见 `docs/m7-notes.md`):从片子里量出幕布色和 floor / ceil / balance,写出 keyed 的 sidecar;
+> `encode --mode keyed` 一步编码加测量。**与草案的差异:没有查找表文件**——你选了"运行时由参数生成",sidecar 里只有抠图参数,核心打开片子时自己建表。
+> 预览页(TR-4)补上了抠图和边缘参数的滑块、从画面取色、"原始画面"。质量指标只达到一部分,见 M7 结论。
 
 ## 4. 总体架构
 
@@ -172,6 +176,10 @@ clip.aclut.png         查找表(仅 keyed 模式)
 > **M4:** schema 1 已在核心里实现,字段表、默认值和每条规则见 `docs/m4-notes.md`。与上面草案的差异:① sidecar 可选(没有时是"auto":文件带 alpha 流就按 `native_alpha`,否则 `opaque`),工具(M5)总会写它;
 > ② `premultiplied` 定义为"视频里的颜色**已经**乘过 alpha"(默认 `false`);③ `color_range` / `matrix` 没写时由绑定自己的设置决定,写了就优先;④ `alpha_mode: keyed` 和非零的 `edge` 返回 `AC_ERR_UNSUPPORTED`(M7),
 > 其他不认识的键忽略、重复的键拒绝;⑤ packed 的 alpha 图存成**亮度**(和颜色用同一个 `color_range`),`content_size` 必须是偶数;⑥ `opaque` 不解码文件里的 alpha 流,`packed_*` 的文件带 alpha 流则拒绝。
+>
+> **M7:** `alpha_mode: keyed` 和 `edge` 已实现(schema 仍是 1),字段表和规则见 `docs/m7-notes.md`。与上面草案的差异:① **没有 `clip.aclut.png`**,`keyed.lut` 写了会被拒绝(`AC_ERR_UNSUPPORTED`),
+> 表由核心按 `keyed` 的参数生成;② `keyed` 的字段是 `key_color`(必填)、`floor`、`ceil`(可到 4)、`gamma`、`balance`、`despill`,`lut_size` 只能是 32;③ keyed 必须同时写 `matrix` 和 `color_range`(幕布色是转换之后的颜色);
+> ④ `edge` 的 `shrink + feather ≤ 2` 像素、`denoise ≤ 1`,超出返回 `AC_ERR_UNSUPPORTED`;`opaque` 上的 `edge` 被接受但不起作用。
 
 ## 7. 核心库设计(C++17,C ABI)
 
@@ -265,6 +273,9 @@ void ac_close(ac_player*);
 > **M4:** 第 1–3 项做在一个着色器里(Unity 手写版本)。输出是**预乘 RGBA**;Gamma 项目里直通色乘 alpha、预乘色原样输出并限制在 ≤ alpha,Linear 项目里在线性值上预乘(预乘色先除掉 alpha 再转线性再乘回去),
 > 在线性帧缓冲里混合。packed 的 alpha 读另一半画面的**亮度**(同一个 `color_range`),`native_alpha` 读 A 平面(全范围);packed 下色度查找被限制在画面自己的色度样本内,否则灰色 alpha 图会渗进颜色边缘。
 > 第 4 项和 `keyed` 还没有(M7)。细节见 `docs/m4-notes.md`。
+>
+> **M7:** 第 4 项做成了单独的一遍(主源 `shaders/alphaclip_edge.frag.glsl`,Unity 的 `Edge.shader`):只改 alpha、只降不升,读 13 个 texel(腐蚀 0 / 1 / 2 像素的加权混合,权重由核心从 `shrink`、`feather` 算好;
+> `denoise` 是"先腐蚀再长回来")。开了它时第一遍把编码值画进一张非 sRGB 的中间目标,由这一遍做 Linear 的转换。`keyed` 在第一遍里读查找表(结果当作已预乘的颜色走原来的路径)。细节见 `docs/m7-notes.md`。
 
 ### 8.3 一份源,多端生成
 
@@ -281,6 +292,9 @@ void ac_close(ac_player*);
 - 查找表是 32×32×32 的 3D 表,排成 1024×32 的横条图。
 - 2D 横条采样需要手动做三线性:先在两个相邻切片内做双线性,再在切片间插值。
 - 注意:**Unity 项目若使用 Linear 色彩空间**,需要在着色器里补上 sRGB/线性转换,否则抠边颜色会偏(已列入风险)。
+
+> **M7:** 按上面做了:表是 1024×32 的 RGBA8(非 sRGB、双线性、无 mipmap),texel `(b·32 + r, g)`;切片内靠硬件双线性(在 texel 中心取样,不会串到相邻切片),两个相邻的蓝色切片在着色器里插值。
+> 表里存的是**预乘色 + alpha**,由核心生成(`ac_get_lut`),不是文件。Linear 下沿用 M4 的"除掉 alpha → 转线性 → 乘回去"。浏览器和 Unity 的输出对 CPU 参考最大差 1 级,同一块显卡上两者逐字节相同。
 
 ## 9. 引擎绑定设计
 
@@ -364,7 +378,7 @@ void ac_close(ac_player*);
 | **M4 透明(基础)** ✅ | `packed_right`/`packed_bottom` + `native_alpha`,预乘输出 | 在 UI 和场景里叠加无黑边。**已完成(2026-11-06),结论见 `docs/m4-conclusion.md`**(Windows 编辑器,2022.3.62f2,内置管线和 URP,Gamma 和 Linear,场景和 UI 两条路径,对精确真值带负向对照;Pixel 6a 上的 M4、Unity 6、HDRP、`keyed`、边缘后处理、"直通色 + 透明处填黑"的素材未做) |
 | **M5 制作工具** ✅ | `encode` / `inspect` / `verify` 命令行 | 一条命令把素材变成可播放的包。**已完成(2026-11-06 实现并验证,2026-11-10 定稿),结论见 `docs/m5-conclusion.md`**(Windows;外部 ffmpeg 编码,颜色默认预乘;`test_authoring.py` 181 项、3600 例变异、工具生成的四个片子过了 M4 的 Unity 矩阵 151/151 × 2;Pixel 6a、Unity 6 / URP / HDRP 上用工具生成的片子、真实素材、1080p 和编码速度、消毒器运行、自带编码器、扩边未做) |
 | **M6 预览页** ✅ | 本地 WebGL 预览,和 Unity 渲染对比 | 预览与引擎结果肉眼一致。**已完成(2026-11-15 实现、验证并定稿),结论见 `docs/m6-conclusion.md`**(Windows;`alphaclip preview`:exe 里的本地服务用原生核心解码,WebGL2 页面用着色器主源画;`test_preview.py` 177 项在 Chrome 156 / Edge 157 上通过;与 Unity 2022.3.62f2 内置管线在同一块显卡上着色器输出逐字节相同、合成最多差 1 级,Gamma 和 Linear;"肉眼一致"以这些数字、对比图和用户的定稿为准;其他浏览器、URP / UI 路径 / Unity 6 / 真机上的对比、真实素材、性能、着色器生成脚本未做) |
-| **M7 边缘与 keyed** | 边缘后处理;绿幕 + 查找表抠图与生成器 | 质量指标达标,有对比图 |
+| **M7 边缘与 keyed** ✅ | 边缘后处理;绿幕 + 查找表抠图与生成器 | 质量指标达标,有对比图。**已完成(2026-11-20 实现、验证,并由用户按现状定稿:质量指标只达到一部分),结论见 `docs/m7-conclusion.md`**(Windows;keyed 的表由核心按 sidecar 的参数生成,没有表文件;`alphaclip key` 自动量参数;边缘处理是单独一遍;预览页和 Unity 2022.3.62f2 在同一块显卡上逐字节相同;**事先定的四条质量指标,四个合成样本片没有一个全部达到**:幕布干净、主体不穿、中性色和暖色主体的合成误差达到了,软边 alpha 误差和颜色杂的主体的软边偏硬没有达到,原因是逐像素抠图的固有歧义;真实绿幕素材、硬边、设备、Unity 6 / URP / UI 路径、耗时未做) |
 | **M8 Godot** | GDExtension,`VideoStreamPlayer` 可用 | 示例场景里播放透明视频 |
 | **M9 Cocos** | 原生扩展 + TS 组件 | 示例工程里播放透明视频 |
 | **M10 扩展平台** | iOS / macOS / Cocos Web / WebGL(按需) | 每个平台单独评估 |
@@ -389,7 +403,7 @@ void ac_close(ac_player*);
 | R3 | Unity Linear 色彩空间下抠边偏色 | 着色器里显式处理转换;黄金图覆盖两种色彩空间。**M2:** 不透明的 YUV→RGB 路径在 Gamma 和 Linear 工程下读回都与独立 CPU 参考最大差 1(着色器按 `QualitySettings.activeColorSpace` 自动处理);`keyed` 的抠边路径还没做。**M4:** 透明合成在 Gamma 和 Linear 下都对精确 RGBA 真值验证过(半透明边缘带符号均值在 ±0.15 个灰度级以内,三个负向对照 −19…+21 / −6…+14),Linear 下在线性空间预乘、在线性帧缓冲混合;"直通色、透明处填黑"的素材 M4 没测过。**M5:** 在 CPU 上量了(`docs/m5-notes.md`):柔边素材怎么存都干净;1.5 像素的硬边上,直通且透明处填黑的素材在放大 2× 后软边均值 −2.5 个灰度级(暗圈),预乘 +1.5(略偏亮,不变暗),直通且颜色延续到透明区域下面的最准(0.0);GPU 上的放大没量 |
 | R4 | 三个引擎的纹理上传接口细节和版本差异 | 每个引擎只做薄层;API 名称实现时核对官方文档 |
 | R5 | Android 16 KB 页大小等平台新要求 | M3 时按 Google 官方最新文档核对并用对应 NDK 构建。**M0:** NDK r30 默认 16 KB 对齐(已验证 ELF 段对齐);APK 内 zip 对齐和 Play 检查留到 M3;Unity 2022.3 需 ≥ 2022.3.56f1 且 Burst ≥ 1.8.21。**M3:** ELF 层已验证(`.so` 与 APK 里 Unity 自己的库都是 0x4000);zip 对齐只在压缩存放的开发 APK 上通过,AAB / Play Console 检查未做 |
-| R6 | `keyed` 抠图质量上限不明 | 放在 M7,先用并排/原生 alpha 打通主链路 |
+| R6 | `keyed` 抠图质量上限不明 | 放在 M7,先用并排/原生 alpha 打通主链路。**M7:** 量了(合成样本,10–14 像素宽的柔边):幕布干净、主体不穿;中性色和暖色主体叠到背景上的误差小(软边带符号均值 ≤ 1.7 级);颜色杂的主体软边偏硬,叠白底暗 12–16 级;软边 alpha 的平均绝对误差 11–33 级。上限实验:按真值拟合的表合成偏差可到 ±1.3 以内,但软边 alpha 仍有 5–12 级——只看一个像素分不清"半透明的鲜艳色"和"不透明的暗色"。真实素材没有测。见 `docs/m7-conclusion.md` |
 | R7 | 着色器多端生成产生漂移 | 黄金图测试 + 单一主源。**M6:** 现在有两份手写的实现(GLSL 主源给预览页,Unity 的 HLSL),还没有生成脚本,所以漂移的风险是真实存在的;挡住它的是 `test_preview.py` 的对比(同一块显卡上逐字节相同)——改任何一份都要两份一起改并重跑。另外量到:Linear 下不同显卡之间在接近黑色处本来就差 2–3 级(与实现无关),跨显卡的黄金图不能按最大差来判 |
 | R8 | 多实例同时解码导致卡顿 | 全局并发上限与降级策略(FR-10) |
 | R9 | WebM 无 Cues 时 seek 慢或失败 | 制作工具强制写入 Cues;`verify` 检查。**M1:** 核心打开时扫描整个文件建完整的包索引,seek 不依赖 Cues,此风险对核心不成立;Cues 仍有意义(其他播放器、以后从磁盘流式读取)。**M5:** `encode` 用的 ffmpeg 默认写 Cues,`verify` 检查它们存在、每个 Cue 的簇位置 / 时间 / 相对位置都对得上包、且指向两路都是关键帧的包,没有 Cues 算失败 |
@@ -399,7 +413,7 @@ void ac_close(ac_player*);
 
 - [ ] 项目正式名称(目前 AlphaClip 只是占位)
 - [ ] 项目许可证
-- [ ] 你们的素材主要是"真透明"还是"绿幕"?(决定 `keyed` 的优先级)
+- [ ] 你们的素材主要是"真透明"还是"绿幕"?(决定 `keyed` 的优先级。**M7:** 仍未答复;它和下一条一起决定 keyed 的几个改进想法——制作时自动选幕布色、两路并行解码等——值不值得做,见 `docs/m7-conclusion.md` 的"记下来的想法")
 - [ ] 典型分辨率、帧率、同时播放数量的上限
 - [ ] 是否需要音频
 - [ ] 目标 Unity 的最低版本(M0 核对:本机有 2022.3.20f1c1、2022.3.62f2、6000.2.10f1、6000.3.2f1;2022.3 要 ≥ 2022.3.56f1 才支持 16 KB 页。**M2:** 2022.3.62f2 和 6000.3.2f1 上测试都通过;用户日常用 6000,M3 前决定以哪个为准,6000 要装 Android 模块并解决 URP 17 依赖包的管理。**M3:** 没有得到答复,M3 按默认在 2022.3.62f2 上做完;Unity 6 上的 Android 没验证,仍待决定)
@@ -453,6 +467,8 @@ alphaclip/
 > **实际进展(2026-11-06,M3 之后):** 已建的有 `docs/`(M0–M3 的结论、笔记和 M3 的设备基准数据)、`core/{include,src,scripts,tests}`、`core/third_party/{libvpx,libwebm}`(git 子模块)、
 > `core/spikes/`(M0 的一次性代码,不在上图里)、`tools/cli`、`bindings/unity/{package,TestProject,scripts}`、`samples/{m0,m1}`。**本文档本身仍在 `plans/`,没有移进 `docs/`**
 > (CLAUDE.md 和各结论文档都按 `plans/` 引用它,要移的话要一起改链接)。还没建的有 `shaders/`、`bindings/{godot,cocos}`、`tools/preview`。构建产物在 `build/`(git 忽略)。
+>
+> **M7 之后(2026-11-20):** `shaders/` 里有两个主源(第一遍和边缘处理),`samples/` 多了 `m7`,`docs/` 多了 M7 的笔记和结论(已定稿);`core/tests/reference.py` 是测试共用的着色器 CPU 参考;`core/spikes/m7_keying/` 是两个一次性的实验脚本。
 >
 > **M6 之后(2026-11-15):** `shaders/`(只有着色器主源,没有生成脚本)和 `tools/preview/www`(预览页)已建;`docs/` 里现在有 M0–M6 的结论和 M1–M6 的笔记,`samples/` 多了 `m4`。还没建的只剩 `bindings/{godot,cocos}`。
 

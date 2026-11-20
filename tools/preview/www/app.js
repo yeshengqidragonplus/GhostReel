@@ -1,6 +1,6 @@
 // AlphaClip preview: the page. Decoding happens in the local service (`alphaclip preview`, the native core); this
-// file is the user interface: playback, drag and drop, backgrounds, zoom and the sidecar editor. The drawing is in
-// renderer.js, the calls to the service in api.js.
+// file is the user interface: playback, drag and drop, backgrounds, zoom and the sidecar editor (with the keying and
+// edge parameters). The drawing is in renderer.js, the calls to the service in api.js.
 import { Renderer, effectiveMatrix, effectiveFullRange } from './renderer.js';
 import * as api from './api.js';
 
@@ -19,7 +19,9 @@ if (EN) {
 const canvas = $('view');
 const S = {
   renderer: null,
-  clip: null,          // {id, name, size, meta, info, inspect, error}; info is null while the core refuses the clip
+  clip: null,          // {id, name, size, meta, info, inspect, error, lut}; info is null while the core refuses
+                       // the clip; lut is a keyed clip's lookup table (Uint8Array) or null
+  picking: false,      // the next click on the picture sets the key colour
   metaOriginal: null,  // the sidecar text the clip came with ("Revert" goes back to it)
   metaBase: {},        // that sidecar as an object: keys the form does not know are kept
   cur: null,           // the frame on screen
@@ -103,12 +105,9 @@ function redraw() {
   resizeCanvas();
   const linear = $('opt-colorspace').value === 'linear';
   const info = S.clip && S.clip.info;
+  const source = sourceView();
   if (info && S.cur) {
-    r.drawOutput({
-      matrix: effectiveMatrix(info, $('def-matrix').value),
-      fullRange: effectiveFullRange(info, $('def-range').value === 'full'),
-      chromaShift: $('def-siting').value === 'left' ? 0.25 : 0, linear,
-    });
+    r.drawOutput({ ...yuvSettings(info), linear, source });
     S.outputPixels = null;
   }
   const W = canvas.width, H = canvas.height;
@@ -124,7 +123,7 @@ function redraw() {
   S.rect = rect;
   r.drawScene({
     width: W, height: H, rect, linear,
-    filter: $('opt-filter').value, viewMode: Number($('opt-viewmode').value), blend: $('opt-blend').value,
+    filter: $('opt-filter').value, viewMode: source ? 0 : Number($('opt-viewmode').value), blend: $('opt-blend').value,
     background: $('bg-checker').checked
       ? { color: [96, 96, 96], checker: { color: [144, 144, 144], size: 8 } }
       : { color: hexToRgb($('bg-color').value), checker: null },
@@ -132,26 +131,72 @@ function redraw() {
   r.present();
 }
 
-function updateReadout(ev) {
+// The picture as it is in the file (no keying, no edge pass): chosen in "Show", or while a key colour is picked.
+function sourceView() {
+  return S.picking || $('opt-viewmode').value === '3';
+}
+
+function yuvSettings(info) {
+  return {
+    matrix: effectiveMatrix(info, $('def-matrix').value),
+    fullRange: effectiveFullRange(info, $('def-range').value === 'full'),
+    chromaShift: $('def-siting').value === 'left' ? 0.25 : 0,
+  };
+}
+
+// The pixel of the picture under the pointer, or null.
+function pixelAt(ev) {
   const info = S.clip && S.clip.info;
-  const out = $('readout');
-  if (!info || !S.cur || !ev) {
-    out.textContent = ' ';
-    return;
-  }
+  if (!info || !S.cur || !ev) return null;
   const box = canvas.getBoundingClientRect();
   const scale = canvas.width / box.width;
   const [x0, y0, x1, y1] = S.rect;
   const px = Math.floor(((ev.clientX - box.left) * scale - x0) / (x1 - x0) * info.content_w);
   const py = Math.floor(((ev.clientY - box.top) * scale - y0) / (y1 - y0) * info.content_h);
-  if (px < 0 || py < 0 || px >= info.content_w || py >= info.content_h) {
-    out.textContent = ' ';
+  if (px < 0 || py < 0 || px >= info.content_w || py >= info.content_h) return null;
+  return [px, py];
+}
+
+function updateReadout(ev) {
+  const out = $('readout');
+  const p = pixelAt(ev);
+  if (!p) {
+    out.textContent = ' ';
     return;
   }
   if (!S.outputPixels) S.outputPixels = S.renderer.readOutput();
-  const d = S.outputPixels.data, o = (py * S.outputPixels.width + px) * 4;
-  out.textContent = 'x ' + px + '  y ' + py + '   ' + tr('着色器输出(预乘 RGBA)', 'shader output (premultiplied RGBA)') +
-    '  ' + d[o] + ' ' + d[o + 1] + ' ' + d[o + 2] + ' ' + d[o + 3];
+  const d = S.outputPixels.data, o = (p[1] * S.outputPixels.width + p[0]) * 4;
+  const what = sourceView() ? tr('原始画面(RGB)', 'source picture (RGB)')
+    : tr('着色器输出(预乘 RGBA)', 'shader output (premultiplied RGBA)');
+  out.textContent = 'x ' + p[0] + '  y ' + p[1] + '   ' + what + '  ' + d[o] + ' ' + d[o + 1] + ' ' + d[o + 2] +
+    (sourceView() ? '' : ' ' + d[o + 3]);
+}
+
+// The key colour is the screen as the shader sees it: the source picture's encoded RGB (never the Linear output),
+// averaged over 5 x 5 pixels to be less sensitive to noise.
+function pickKeyColor(p) {
+  const info = S.clip.info;
+  S.renderer.drawOutput({ ...yuvSettings(info), linear: false, source: true });
+  const out = S.renderer.readOutput();
+  const sum = [0, 0, 0];
+  let n = 0;
+  for (let y = Math.max(0, p[1] - 2); y <= Math.min(out.height - 1, p[1] + 2); y++) {
+    for (let x = Math.max(0, p[0] - 2); x <= Math.min(out.width - 1, p[0] + 2); x++) {
+      const o = (y * out.width + x) * 4;
+      for (let c = 0; c < 3; c++) sum[c] += out.data[o + c];
+      n++;
+    }
+  }
+  $('key-color').value = '#' + sum.map((v) => Math.round(v / n).toString(16).padStart(2, '0')).join('');
+  setPicking(false);
+  formChanged();
+}
+
+function setPicking(on) {
+  S.picking = !!on && !!(S.clip && S.clip.info);
+  canvas.classList.toggle('picking', S.picking);
+  $('key-pick').textContent = S.picking ? tr('在幕布上点一下…', 'Click on the screen…') : tr('从画面取色', 'Pick from the picture');
+  redraw();
 }
 
 // ---- frames -------------------------------------------------------------------------------------------------------
@@ -306,6 +351,7 @@ function clipOpened(us) {
   S.next = null;
   S.wrap = null;
   S.renderer.setClip(S.clip.info);
+  if (S.clip.lut) S.renderer.setLut(S.clip.lut);
   updateClipUi();
   showMessage(null);
   redraw();
@@ -318,8 +364,9 @@ async function openWith(metaText) {
   if (!clip) return false;
   try {
     const r = await api.openClip(clip.id, metaText);
+    const lut = r.info.lut_size ? await api.fetchLut(clip.id) : null;
     if (S.clip !== clip) return false;
-    Object.assign(clip, { meta: r.meta, info: r.info, inspect: r.inspect, error: null });
+    Object.assign(clip, { meta: r.meta, info: r.info, inspect: r.inspect, error: null, lut });
     setMetaError(null);
     clipOpened(S.cur ? S.cur.pts : 0);
     return true;
@@ -351,7 +398,8 @@ async function loadFiles(files) {
     setPlaying(false);
     S.gen++;
     pending = null;
-    S.clip = { id: up.id, name: up.name, size: up.size, meta: null, info: null, inspect: '', error: null };
+    S.clip = { id: up.id, name: up.name, size: up.size, meta: null, info: null, inspect: '', error: null, lut: null };
+    S.picking = false;
     S.metaOriginal = json ? await json.text() : null;
     S.cur = null;
     S.next = null;
@@ -371,7 +419,18 @@ async function loadFiles(files) {
 
 // ---- the sidecar editor -------------------------------------------------------------------------------------------
 
-const MODE_NAMES = ['opaque', 'packed_right', 'packed_bottom', 'native_alpha'];
+const MODE_NAMES = ['opaque', 'packed_right', 'packed_bottom', 'native_alpha', 'keyed'];
+// The sliders: [element id, object in the sidecar, key, value when the sidecar does not say].
+const SLIDERS = [
+  ['key-floor', 'keyed', 'floor', 0], ['key-ceil', 'keyed', 'ceil', 1], ['key-gamma', 'keyed', 'gamma', 1],
+  ['key-balance', 'keyed', 'balance', 0], ['key-despill', 'keyed', 'despill', 1],
+  ['edge-shrink', 'edge', 'shrink', 0], ['edge-feather', 'edge', 'feather', 0], ['edge-denoise', 'edge', 'denoise', 0],
+];
+
+function showSliderValues() {
+  for (const [id] of SLIDERS) $(id + '-out').textContent = String(Number($(id).value));
+  $('keyed-fields').hidden = $('meta-alpha-mode').value !== 'keyed';
+}
 
 // Puts a sidecar text into the form. Without one the fields show what the core's auto mode chose.
 function fillForm(metaText) {
@@ -399,6 +458,13 @@ function fillForm(metaText) {
   $('meta-content-w').value = size[0];
   $('meta-content-h').value = size[1];
   $('meta-loop-hint').checked = o.loop_hint === true;
+  for (const [id, group, key, fallback] of SLIDERS) {
+    const v = o[group] && typeof o[group] === 'object' ? o[group][key] : undefined;
+    $(id).value = String(typeof v === 'number' ? v : fallback);
+  }
+  const kc = o.keyed && Array.isArray(o.keyed.key_color) && o.keyed.key_color.length === 3 ? o.keyed.key_color : [0, 255, 0];
+  $('key-color').value = '#' + kc.map((v) => Math.max(0, Math.min(255, Math.round(Number(v) || 0))).toString(16).padStart(2, '0')).join('');
+  showSliderValues();
   $('meta-json').textContent = metaText || tr('(没有 sidecar)', '(no sidecar)');
 }
 
@@ -412,18 +478,48 @@ function formToText() {
   const w = parseInt($('meta-content-w').value, 10), h = parseInt($('meta-content-h').value, 10);
   if (w > 0 && h > 0) out.content_size = [w, h];
   if ($('meta-loop-hint').checked || 'loop_hint' in base) out.loop_hint = $('meta-loop-hint').checked;
-  const known = ['schema', 'alpha_mode', 'premultiplied', 'color_range', 'matrix', 'content_size', 'loop_hint'];
+  const group = (name) => (base[name] && typeof base[name] === 'object' && !Array.isArray(base[name]) ? { ...base[name] } : {});
+  if (out.alpha_mode === 'keyed') {
+    out.keyed = group('keyed');
+    out.keyed.key_color = hexToRgb($('key-color').value);
+    for (const [id, name, key] of SLIDERS) if (name === 'keyed') out.keyed[key] = Number($(id).value);
+  } else if ('keyed' in base) {
+    out.keyed = base.keyed;   // ignored outside the keyed mode, but not ours to throw away
+  }
+  const edge = group('edge');
+  for (const [id, name, key] of SLIDERS) if (name === 'edge') edge[key] = Number($(id).value);
+  if ('edge' in base || edge.shrink > 0 || edge.feather > 0 || edge.denoise > 0) out.edge = edge;
+  const known = ['schema', 'alpha_mode', 'premultiplied', 'color_range', 'matrix', 'content_size', 'loop_hint', 'keyed', 'edge'];
   for (const key of Object.keys(base)) {
     if (!known.includes(key)) out[key] = base[key];
   }
   return JSON.stringify(out, null, 2) + '\n';
 }
 
+// The form changed: the clip is opened again with the new text. While that is under way (a slider being dragged
+// sends many changes) further changes are folded into one more round.
+let formBusy = false;
+let formAgain = false;
+
 async function formChanged() {
   $('meta-fields').disabled = !$('meta-use').checked;
-  const text = formToText();
-  $('meta-json').textContent = text || tr('(没有 sidecar)', '(no sidecar)');
-  if (S.clip) await openWith(text);
+  showSliderValues();
+  if ($('meta-alpha-mode').value !== 'keyed' && S.picking) setPicking(false);
+  if (formBusy) {
+    formAgain = true;
+    return;
+  }
+  formBusy = true;
+  try {
+    do {
+      formAgain = false;
+      const text = formToText();
+      $('meta-json').textContent = text || tr('(没有 sidecar)', '(no sidecar)');
+      if (S.clip) await openWith(text);
+    } while (formAgain);
+  } finally {
+    formBusy = false;
+  }
 }
 
 function sidecarName() {
@@ -474,9 +570,19 @@ function wire() {
   $('timeline').addEventListener('input', (ev) => seekTo(Number(ev.target.value)));
 
   for (const id of ['meta-use', 'meta-alpha-mode', 'meta-premultiplied', 'meta-matrix', 'meta-range',
-    'meta-content-w', 'meta-content-h', 'meta-loop-hint']) {
+    'meta-content-w', 'meta-content-h', 'meta-loop-hint', 'key-color']) {
     $(id).addEventListener('change', formChanged);
   }
+  for (const [id] of SLIDERS) {
+    $(id).addEventListener('input', () => {
+      // shrink + feather may not exceed 2 pixels: the other slider gives way
+      const other = id === 'edge-shrink' ? 'edge-feather' : id === 'edge-feather' ? 'edge-shrink' : null;
+      if (other) $(other).value = String(Math.min(Number($(other).value), Math.round((2 - Number($(id).value)) * 100) / 100));
+      if (id === 'key-floor') $('key-ceil').value = String(Math.max(Number($('key-ceil').value), Number($(id).value) + 0.01));
+      formChanged();
+    });
+  }
+  $('key-pick').addEventListener('click', () => setPicking(!S.picking));
   $('meta-reset').addEventListener('click', async () => {
     fillForm(S.metaOriginal);
     if (S.clip) await openWith(S.metaOriginal);
@@ -511,6 +617,11 @@ function wire() {
   // Pan with the mouse, zoom with the wheel, the pixel under the pointer.
   let drag = null;
   canvas.addEventListener('pointerdown', (ev) => {
+    if (S.picking) {
+      const p = pixelAt(ev);
+      if (p) pickKeyColor(p);
+      return;
+    }
     drag = { x: ev.clientX, y: ev.clientY, pan: S.pan.slice() };
     canvas.classList.add('dragging');
     try {
@@ -566,9 +677,13 @@ function wire() {
 async function main() {
   restoreSettings();
   try {
-    const res = await fetch('shaders/alphaclip_yuv_to_rgba.frag.glsl');
-    if (!res.ok) throw new Error('cannot load the shader (HTTP ' + res.status + ')');
-    S.renderer = new Renderer(canvas, await res.text());
+    const sources = [];
+    for (const name of ['shaders/alphaclip_yuv_to_rgba.frag.glsl', 'shaders/alphaclip_edge.frag.glsl']) {
+      const res = await fetch(name);
+      if (!res.ok) throw new Error('cannot load the shader ' + name + ' (HTTP ' + res.status + ')');
+      sources.push(await res.text());
+    }
+    S.renderer = new Renderer(canvas, sources[0], sources[1]);
   } catch (e) {
     showMessage(String(e && e.message ? e.message : e));
     return;
@@ -581,6 +696,7 @@ async function main() {
     const state = await api.getState();
     if (state.clip) {
       S.clip = state.clip;
+      S.clip.lut = state.clip.info && state.clip.info.lut_size ? await api.fetchLut(state.clip.id) : null;
       S.metaOriginal = state.clip.meta;
       fillForm(state.clip.meta);
       if (state.clip.info) {

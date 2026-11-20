@@ -7,8 +7,9 @@
  *
  * Status: open / info / seek / synchronous decode / threaded player / loop (M1),
  * sidecar metadata with the opaque, packed_right, packed_bottom and native_alpha
- * modes (M4). See docs/m1-notes.md, docs/m4-notes.md and the design document,
- * sections 6 and 7.
+ * modes (M4), the keyed mode with its colour lookup table and the edge-pass
+ * parameters (M7). See docs/m1-notes.md, docs/m4-notes.md, docs/m7-notes.md and
+ * the design document, sections 6 to 8.
  */
 #ifndef ALPHACLIP_H
 #define ALPHACLIP_H
@@ -46,12 +47,14 @@ typedef enum ac_status {
   AC_END = 9              /* end of stream: no more frames */
 } ac_status;
 
-/* How transparency is stored. Numeric values are part of the ABI (4 is reserved for "keyed", which is rejected). */
+/* How transparency is stored. Numeric values are part of the ABI. */
 typedef enum ac_alpha_mode {
   AC_ALPHA_OPAQUE = 0,         /* no transparency */
   AC_ALPHA_PACKED_RIGHT = 1,   /* the picture is on the left, its alpha as a grey image on the right */
   AC_ALPHA_PACKED_BOTTOM = 2,  /* the picture is on top, its alpha as a grey image below */
-  AC_ALPHA_NATIVE = 3          /* WebM BlockAdditional alpha: frames carry plane[3] */
+  AC_ALPHA_NATIVE = 3,         /* WebM BlockAdditional alpha: frames carry plane[3] */
+  AC_ALPHA_KEYED = 4           /* the picture was shot against a plain screen: colour and alpha come from the
+                                  lookup table of ac_get_lut, addressed with the picture's RGB */
 } ac_alpha_mode;
 
 /* ac_info.color_range / ac_info.matrix: what the sidecar says; UNSPECIFIED = the binding's own default applies. */
@@ -73,13 +76,21 @@ typedef struct ac_info {
   int64_t packet_count;          /* video packets in the file (hidden frames produce no output) */
   int64_t loop_period_us;        /* pts added per loop pass: (last pts - first pts) + one frame */
   int32_t alpha_mode;            /* ac_alpha_mode */
-  int32_t premultiplied;         /* 1: the colour in the video is already multiplied by alpha (sidecar "premultiplied") */
+  int32_t premultiplied;         /* 1: the colour the shader works with is already multiplied by alpha: the sidecar's
+                                    "premultiplied" (the colour in the video), and always 1 in the keyed mode (the
+                                    lookup table holds premultiplied colour) */
   int32_t color_range;           /* AC_RANGE_* */
   int32_t matrix;                /* AC_MATRIX_* */
   int32_t loop_hint;             /* 1: the sidecar asks for looping (informational) */
   int32_t alpha_x, alpha_y;      /* packed modes: top-left corner of the alpha image inside the coded frame (its size is
                                     content_w x content_h; the alpha value is the Y plane there); 0 otherwise */
-  int32_t reserved;              /* 0 */
+  int32_t lut_size;              /* keyed mode: 32, the lookup table of ac_get_lut has 32 nodes per axis; 0 otherwise */
+  /* The optional edge pass (sidecar "edge"; all zero and weights 1,0,0 when it is off or the clip is opaque).
+     It runs on the premultiplied picture when edge_weight[0] < 1 or edge_denoise > 0: see docs/m7-notes.md. */
+  float edge_shrink;             /* pixels the edge is moved inwards */
+  float edge_feather;            /* pixels over which the moved edge is softened, inwards */
+  float edge_denoise;            /* 0..1: how much of an isolated speck is removed */
+  float edge_weight[3];          /* what the pass mixes: alpha = w0 * e0 + w1 * e1 + w2 * e2 (erosion by 0, 1, 2 pixels) */
 } ac_info;
 
 typedef struct ac_frame {
@@ -90,7 +101,7 @@ typedef struct ac_frame {
   uint32_t flags;                /* reserved, 0 */
 } ac_frame;
 
-/* Version string of the core, e.g. "0.1.0-m4". Never NULL. */
+/* Version string of the core, e.g. "0.1.0-m7". Never NULL. */
 AC_API const char* ac_version(void);
 
 /*
@@ -100,10 +111,11 @@ AC_API const char* ac_version(void);
  * opaque; colour range and matrix stay UNSPECIFIED. With one the sidecar is authoritative:
  *   AC_ERR_FORMAT       the JSON is malformed, a value has the wrong type or is out of range, or the metadata
  *                       contradicts the file (native_alpha without an alpha stream, a packed layout that does not fit)
- *   AC_ERR_UNSUPPORTED  a well-formed sidecar this core cannot honour: schema other than 1, alpha_mode "keyed",
- *                       non-zero edge post-processing values
+ *   AC_ERR_UNSUPPORTED  a well-formed sidecar this core cannot honour: schema other than 1, edge values beyond
+ *                       what the edge pass reaches, a lookup-table file or a table size other than 32
  * Unknown extra keys are ignored. opaque never decodes the alpha stream, even if the file has one; packed_*
- * with an alpha stream in the file is rejected as contradictory. See docs/m4-notes.md for the schema.
+ * and keyed with an alpha stream in the file are rejected as contradictory. See docs/m4-notes.md for the
+ * schema and docs/m7-notes.md for "keyed" and "edge".
  */
 AC_API ac_status ac_open_memory(const uint8_t* data, size_t len, const char* meta_json,
                                 ac_player** out);
@@ -111,6 +123,16 @@ AC_API ac_status ac_open_memory(const uint8_t* data, size_t len, const char* met
 AC_API ac_status ac_open_file(const char* path, const char* meta_json, ac_player** out);
 
 AC_API ac_status ac_get_info(ac_player* player, ac_info* out);
+
+/*
+ * The colour lookup table of a keyed clip (ac_info.alpha_mode == AC_ALPHA_KEYED), built from the "keyed"
+ * parameters of the sidecar when the clip was opened. *rgba points to *width x *height RGBA8 texels (1024 x 32,
+ * rows one after the other, 131072 bytes) owned by the player and valid until ac_close: 32 slices of 32 x 32
+ * side by side, texel (x = blue * 32 + red, y = green) holds what the picture colour (red, green, blue) / 31
+ * becomes: PREMULTIPLIED colour in RGB, alpha in A. Upload it as a non-sRGB texture with bilinear filtering and
+ * no mipmaps; the shader interpolates between two slices itself. AC_ERR_STATE when the clip is not keyed.
+ */
+AC_API ac_status ac_get_lut(ac_player* player, const uint8_t** rgba, int32_t* width, int32_t* height);
 
 /*
  * Positions the stream so that the next frame is the one shown at `pts_us`: the

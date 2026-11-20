@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "alpha_mode": "keyed",
+  "color_range": "limited",
+  "matrix": "bt601",
+  "content_size": [320, 180],
+  "loop_hint": false,
+  "keyed": {
+    "key_color": [20, 220, 50],
+    "floor": 0.02,
+    "ceil": 0.94,
+    "gamma": 1,
+    "balance": 0,
+    "despill": 1
+  },
+  "edge": { "shrink": 0, "feather": 0, "denoise": 0 },
+  "generator": "alphaclip key, core 0.1.0-m7"
+}

@@ -15,6 +15,8 @@
 //   GET  /api/clips/<id>/frame?after_us=P  the frame that follows the one with pts P; 204 at the end of the clip
 //                                        -> 32-byte header ("ACF1", width, height, flags, pts_us, reserved; little
 //                                        endian) + the Y, U, V[, A] planes, tightly packed
+//   GET  /api/clips/<id>/lut             a keyed clip's colour lookup table as the core built it (ac_get_lut):
+//                                        1024 x 32 RGBA, 131072 bytes; 404 when the clip is not keyed
 //   POST /api/quit                       stops the server (used by the tests)
 //
 // --port N      listen on that port (0: any free one). Default: 47800, or any free port when that one is taken.
@@ -63,6 +65,7 @@ const char* ModeName(int mode) {
     case AC_ALPHA_PACKED_RIGHT: return "packed_right";
     case AC_ALPHA_PACKED_BOTTOM: return "packed_bottom";
     case AC_ALPHA_NATIVE: return "native_alpha";
+    case AC_ALPHA_KEYED: return "keyed";
     default: return "unknown";
   }
 }
@@ -279,16 +282,21 @@ class PreviewService {
   }
 
   static std::string InfoJson(const ac_info& i) {
-    char buf[640];
+    // %.9g prints a float so that reading it back gives the same float: the page hands these numbers to the shader.
+    char buf[960];
     std::snprintf(buf, sizeof(buf),
                   "{\"width\":%d,\"height\":%d,\"content_w\":%d,\"content_h\":%d,\"duration_us\":%lld,\"fps\":%.6f,"
                   "\"has_alpha_plane\":%d,\"packet_count\":%lld,\"loop_period_us\":%lld,\"alpha_mode\":%d,"
                   "\"alpha_mode_name\":\"%s\",\"premultiplied\":%d,\"color_range\":%d,\"matrix\":%d,\"loop_hint\":%d,"
-                  "\"alpha_x\":%d,\"alpha_y\":%d}",
+                  "\"alpha_x\":%d,\"alpha_y\":%d,\"lut_size\":%d,\"edge_shrink\":%.9g,\"edge_feather\":%.9g,"
+                  "\"edge_denoise\":%.9g,\"edge_weight\":[%.9g,%.9g,%.9g]}",
                   i.width, i.height, i.content_w, i.content_h, static_cast<long long>(i.duration_us),
                   static_cast<double>(i.fps), i.has_alpha_plane, static_cast<long long>(i.packet_count),
                   static_cast<long long>(i.loop_period_us), i.alpha_mode, ModeName(i.alpha_mode), i.premultiplied,
-                  i.color_range, i.matrix, i.loop_hint, i.alpha_x, i.alpha_y);
+                  i.color_range, i.matrix, i.loop_hint, i.alpha_x, i.alpha_y, i.lut_size,
+                  static_cast<double>(i.edge_shrink), static_cast<double>(i.edge_feather),
+                  static_cast<double>(i.edge_denoise), static_cast<double>(i.edge_weight[0]),
+                  static_cast<double>(i.edge_weight[1]), static_cast<double>(i.edge_weight[2]));
     return buf;
   }
 
@@ -336,7 +344,7 @@ class PreviewService {
                     std::to_string(s->bytes.size()) + "}");
       return;
     }
-    // /api/clips/<id>/open and /api/clips/<id>/frame
+    // /api/clips/<id>/open, /api/clips/<id>/frame and /api/clips/<id>/lut
     const std::string prefix = "/api/clips/";
     if (path.compare(0, prefix.size(), prefix) == 0) {
       const size_t slash = path.find('/', prefix.size());
@@ -345,7 +353,7 @@ class PreviewService {
         return JsonError(res, 404, "no such address");
       }
       const std::string action = path.substr(slash + 1);
-      if (action != "open" && action != "frame") return JsonError(res, 404, "no such address");
+      if (action != "open" && action != "frame" && action != "lut") return JsonError(res, 404, "no such address");
       Session* s = Find(id);
       if (s == nullptr) return JsonError(res, 404, "this clip is no longer held by the preview; load it again");
       if (action == "open") {
@@ -362,6 +370,16 @@ class PreviewService {
         return;
       }
       if (req.method != "GET") return JsonError(res, 405, "use GET");
+      if (action == "lut") {
+        if (s->player == nullptr) return JsonError(res, 409, "the clip is not open: " + s->error);
+        const uint8_t* rgba = nullptr;
+        int32_t w = 0, h = 0;
+        const ac_status st = ac_get_lut(s->player, &rgba, &w, &h);
+        if (st != AC_OK) return JsonError(res, 404, ac_last_error(s->player), StatusName(st));
+        res->content_type = "application/octet-stream";
+        res->body.assign(rgba, rgba + static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+        return;
+      }
       Frame(s, req, res);
       return;
     }

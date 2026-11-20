@@ -1,4 +1,5 @@
-"""The preview (`alphaclip preview` + the page in tools/preview/www + the master shader in shaders/). M6.
+"""The preview (`alphaclip preview` + the page in tools/preview/www + the master shaders in shaders/). M6; the keyed
+mode and the edge pass: M7.
 
 Run isolated (needs numpy; for parts B and C a Chromium browser such as Chrome or Edge; nothing is downloaded):
   python -I core/tests/test_preview.py --cli build/core-win64/bin/alphaclip.exe --workdir <empty dir> \
@@ -19,9 +20,12 @@ What is tested
        - the composite of the four M4 clips against the EXACT ground truth (the M4 criteria: mean |error| and the
          signed error on the soft edge), with the two controls that must fail (wrong premultiplied flag,
          straight-alpha blending);
-       - magnification.
+       - magnification;
+       - M7: the keyed clips (lookup table) and the edge pass against the CPU implementation of the same formulas
+         (core/tests/reference.py), including what the first pass hands to the edge pass.
   C  the same pixels against what Unity drew (dumps written by the Unity edit-mode tests, run_editmode_tests.ps1
-     -DumpDir): the shader output, the composites and the controls, Gamma and Linear. Side-by-side PNG files go to
+     -DumpDir): the shader output, the composites and the controls, Gamma and Linear, and the M7 cases (keyed, edge
+     pass; `--write-m7-cases <dir>` writes the clips and sidecars Unity is given). Side-by-side PNG files go to
      <workdir>/compare.
   D  the page itself (uitest.html drives index.html in a frame): playing shows every frame in order at the clip's
      speed, pause / step / seek / loop / the end of the clip, backgrounds, zoom, pan, the pixel read-out, the sidecar
@@ -47,6 +51,10 @@ import zlib
 
 import numpy as np
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from reference import (add_stats, cpu_edge, cpu_first_pass, cpu_output, cpu_scene, diff, edge_active, truth_stats,  # noqa: E402
+                       write_png)
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 failures = checks = 0
 CLI = WORK = None
@@ -61,6 +69,36 @@ MIN_CONTROL = {"gamma": 10.0, "linear": 3.0}
 # Preview against Unity: "the same to the eye" is taken as at most 2 levels on any pixel and 0.1 on average.
 UNITY_MAX = 2
 UNITY_MEAN = 0.1
+# M7. The lookup goes through the graphics card's bilinear filter, whose weights have 8 fractional bits, so the keyed
+# output may differ from the CPU by more than rounding: 2 levels at most (Gamma). In Linear the table's premultiplied
+# colour is divided by alpha, converted and encoded, which stretches a small difference near black: 4 at most, more
+# than 2 on at most one value in 10,000. (Set before the first run.)
+KEYED_MAX = {"gamma": 2, "linear": 4}
+KEYED_MEAN = {"gamma": 0.1, "linear": 0.2}
+KEYED = ["keyed_green_neutral", "keyed_green_warm", "keyed_green_mixed", "keyed_blue_warm"]
+M7_FRAME = 20
+
+
+def m7_cases():
+    """The M7 pictures both the preview and Unity draw: (clip file, sidecar text, tag, kind)."""
+    def edge(path, **values):
+        meta = json.loads(read(sidecar_of(path), "r"))
+        meta["edge"] = values
+        return json.dumps(meta, indent=1)
+
+    cases = []
+    for clip in KEYED:
+        path = sample("m7", clip + ".webm")
+        cases.append((path, read(sidecar_of(path), "r"), "keyed", "keyed"))
+    shapes = sample("m7", "edge_shapes.webm")
+    for tag, values in (("shrink1", {"shrink": 1}), ("feather2", {"feather": 2}), ("denoise1", {"denoise": 1}),
+                        ("mix", {"shrink": 0.5, "feather": 1, "denoise": 0.5})):
+        cases.append((shapes, edge(shapes, **values), tag, "edge"))
+    mixed = sample("m7", "keyed_green_mixed.webm")
+    cases.append((mixed, edge(mixed, shrink=1, feather=1), "keyededge", "edge"))
+    packed = sample("m4", "packed_right_premul.webm")
+    cases.append((packed, edge(packed, shrink=1), "packededge", "edge"))
+    return cases
 
 
 def check(ok, label, detail=""):
@@ -293,8 +331,9 @@ def part_a():
         check(status == 200 and opened["meta"] is None and opened["info"]["alpha_mode"] == 3 and opened["info"]["matrix"] == 0,
               "re-opened without a sidecar: the core's auto mode")
         refusals = [('{"schema":1,', "AC_ERR_FORMAT"), ('{"schema":2,"alpha_mode":"opaque"}', "AC_ERR_UNSUPPORTED"),
-                    ('{"schema":1,"alpha_mode":"keyed"}', "AC_ERR_UNSUPPORTED"), ('{"schema":1,"alpha_mode":"packed_right"}', "AC_ERR_FORMAT"),
-                    ('{"schema":1,"alpha_mode":"native_alpha","edge":{"shrink":1}}', "AC_ERR_UNSUPPORTED"), ("   ", "AC_ERR_FORMAT"),
+                    ('{"schema":1,"alpha_mode":"keyed"}', "AC_ERR_FORMAT"), ('{"schema":1,"alpha_mode":"packed_right"}', "AC_ERR_FORMAT"),
+                    ('{"schema":1,"alpha_mode":"native_alpha","edge":{"shrink":3}}', "AC_ERR_UNSUPPORTED"), ("   ", "AC_ERR_FORMAT"),
+                    ('{"schema":1,"alpha_mode":"keyed","matrix":"bt601","color_range":"limited","keyed":{"key_color":[0,255,0]}}', "AC_ERR_FORMAT"),
                     ('{"schema":1,"alpha_mode":"opaque","x":"' + "y" * 70000 + '"}', "AC_ERR_OOM")]
         ok = True
         detail = ""
@@ -308,6 +347,32 @@ def part_a():
               status2 == 200 and Frame(body).payload == with_alpha.payload,
               f"{len(refusals)} sidecars the core refuses: 422 with the core's status, and the clip stays as it was", detail)
         check(srv.request(f"/api/clips/{cid}/open", "POST", b"x" * (1 << 20) + b"x")[0] == 413, "a sidecar of more than 1 MiB is not even tried")
+        # M7: the lookup table of a keyed clip, and the edge numbers in the clip's info
+        status, _, body = srv.request(f"/api/clips/{cid}/lut")
+        check(status == 404 and b"not keyed" in body, "the lookup table of a clip that is not keyed: 404 with the core's reason", (status, body[:120]))
+        status, opened = srv.open(cid, '{"schema":1,"alpha_mode":"native_alpha","edge":{"shrink":0.5,"feather":1,"denoise":0.25}}')
+        info = opened.get("info") or {}
+        check(status == 200 and info.get("edge_shrink") == 0.5 and info.get("edge_feather") == 1 and info.get("edge_denoise") == 0.25 and
+              info.get("lut_size") == 0 and len(info.get("edge_weight", [])) == 3 and abs(sum(info["edge_weight"]) - 1) < 1e-6 and
+              abs(info["edge_weight"][0] - 0.125) < 1e-6,
+              "a sidecar with edge values: the values and the three weights are in the clip's info", info)
+        srv.open(cid, None)
+        keyed_path = sample("m7", "keyed_green_warm.webm")
+        kid = srv.upload("keyed_green_warm.webm", read(keyed_path))
+        keyed_meta = read(sidecar_of(keyed_path), "r")
+        status, opened = srv.open(kid, keyed_meta)
+        info = opened.get("info") or {}
+        status2, _, lut = srv.request(f"/api/clips/{kid}/lut")
+        dump = work("a", "lut.rgba")
+        code, out, err = run([CLI, "key", keyed_path, "--print", "--dump-lut", dump] +
+                             sum((["--" + k.replace("_", "-"), ",".join(map(str, v)) if isinstance(v, list) else str(v)]
+                                  for k, v in json.loads(keyed_meta)["keyed"].items()), []))
+        check(status == 200 and info.get("alpha_mode") == 4 and info.get("alpha_mode_name") == "keyed" and info.get("lut_size") == 32 and
+              info.get("premultiplied") == 1 and status2 == 200 and len(lut) == 131072,
+              "a keyed clip: mode 4 in the info, and its lookup table is served (1024 x 32 RGBA)", (status, status2, len(lut)))
+        check(code == 0 and read(dump) == lut, "the served table is the one `alphaclip key --dump-lut` writes for the same parameters", (code, err[-200:]))
+        check("keyed: key_color 20,220,50" in opened.get("inspect", ""), "the clip's inspect report shows the keyed parameters")
+        check(srv.request(f"/api/clips/{kid}/lut", "POST", b"")[0] == 405, "the lookup table is read with GET only")
         codes = [srv.frame(cid)[0], srv.frame(cid, at_us=0, after_us=0)[0], srv.frame(cid, at_us="abc")[0], srv.frame(cid, at_us="1e3")[0],
                  srv.frame(cid, at_us="99999999999999999999")[0], srv.request(f"/api/clips/{cid}/nope")[0],
                  srv.request("/api/clips/999/frame?at_us=0")[0], srv.request("/api/clips/abc/frame?at_us=0")[0]]
@@ -460,115 +525,6 @@ def part_a_http(srv):
     check(status == 200 and "clip" in state, "... and its state is still readable")
 
 
-# ---- the CPU reference of the shader and of the blend ---------------------------------------------------------------
-
-COEFF = {"bt601": (1.402, 0.344136, 0.714136, 1.772), "bt709": (1.5748, 0.187324, 0.468124, 1.8556)}
-
-
-def srgb_to_linear(c):
-    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
-
-
-def linear_to_srgb(c):
-    c = np.maximum(c, 0.0)
-    return np.where(c <= 0.0031308, c * 12.92, 1.055 * c ** (1 / 2.4) - 0.055)
-
-
-def to_bytes(x):
-    return np.rint(np.clip(x, 0.0, 1.0) * 255.0).astype(np.uint8)
-
-
-def cpu_output(frame, info, matrix, full, shift, linear):
-    """shaders/alphaclip_yuv_to_rgba.frag.glsl on the CPU: the bytes of the output target, rows top first."""
-    w, h = info["width"], info["height"]
-    cw, ch = (w + 1) // 2, (h + 1) // 2
-    pw, ph = info["content_w"], info["content_h"]
-    pcw, pch = (pw + 1) // 2, (ph + 1) // 2
-    off, luma_scale, chroma_scale = (0.0, 1.0, 1.0) if full else (16 / 255, 255 / 219, 255 / 224)
-    Y = frame.y.astype(np.float64) / 255
-    U = frame.u.astype(np.float64) / 255
-    V = frame.v.astype(np.float64) / 255
-    y = (Y[:ph, :pw] - off) * luma_scale
-    # the chroma lookup: bilinear, shifted, clamped to the picture's own chroma samples
-    cx = np.clip((np.arange(pw) + 0.5) / w + shift / cw, 0.5 / cw, (pcw - 0.5) / cw) * cw - 0.5
-    cy = np.clip((np.arange(ph) + 0.5) / h, 0.5 / ch, (pch - 0.5) / ch) * ch - 0.5
-    x0 = np.clip(np.floor(cx).astype(int), 0, cw - 1)
-    y0 = np.clip(np.floor(cy).astype(int), 0, ch - 1)
-    fx = np.clip(cx - x0, 0, 1)[None, :]
-    fy = np.clip(cy - y0, 0, 1)[:, None]
-    x1 = np.minimum(x0 + 1, cw - 1)
-    y1 = np.minimum(y0 + 1, ch - 1)
-
-    def bilinear(P):
-        top = P[y0][:, x0] * (1 - fx) + P[y0][:, x1] * fx
-        bottom = P[y1][:, x0] * (1 - fx) + P[y1][:, x1] * fx
-        return top * (1 - fy) + bottom * fy
-
-    u = (bilinear(U) - 128 / 255) * chroma_scale
-    v = (bilinear(V) - 128 / 255) * chroma_scale
-    k = COEFF[matrix]
-    rgb = np.clip(np.stack([y + k[0] * v, y - k[1] * u - k[2] * v, y + k[3] * u], axis=-1), 0, 1)
-    mode, premultiplied = info["alpha_mode"], info["premultiplied"]
-    if mode == 3:
-        a = frame.a.astype(np.float64)[:ph, :pw] / 255
-    elif mode in (1, 2):
-        ax, ay = info["alpha_x"], info["alpha_y"]
-        a = np.clip((Y[ay:ay + ph, ax:ax + pw] - off) * luma_scale, 0, 1)
-    else:
-        a = np.ones((ph, pw))
-    a3 = a[..., None]
-    if mode != 0:
-        if linear:
-            straight = np.clip(rgb / np.maximum(a3, 1e-4), 0, 1) if premultiplied else rgb
-            rgb = srgb_to_linear(straight) * a3
-        else:
-            rgb = np.minimum(rgb, a3) if premultiplied else rgb * a3
-    elif linear:
-        rgb = srgb_to_linear(rgb)
-    stored = linear_to_srgb(rgb) if linear else rgb
-    return to_bytes(np.concatenate([stored, a3], axis=-1))
-
-
-def cpu_scene(output, background, linear, blend="premultiplied"):
-    """The output bytes drawn over a background colour: what the blend stage stores (RGB only)."""
-    src = output.astype(np.float64) / 255
-    a = src[..., 3:4]
-    bg = np.array(background, dtype=np.float64) / 255
-    c = src[..., :3]
-    if linear:
-        c, bg = srgb_to_linear(c), srgb_to_linear(bg)
-    result = c * (a if blend == "straight" else 1.0) + bg * (1 - a)
-    return to_bytes(linear_to_srgb(result) if linear else result)
-
-
-def truth_stats(rendered, truth_frame, background, linear):
-    """AlphaClipTruth.Measure: the composite against truth.rgb * a + background * (1 - a)."""
-    t = truth_frame.astype(np.float64) / 255
-    a = t[..., 3:4]
-    bg = np.array(background, dtype=np.float64) / 255
-    if linear:
-        expected = linear_to_srgb(srgb_to_linear(t[..., :3]) * a + srgb_to_linear(bg) * (1 - a))
-    else:
-        expected = t[..., :3] * a + bg * (1 - a)
-    err = rendered[..., :3].astype(np.int64) - np.rint(expected * 255).astype(np.int64)
-    edge = (truth_frame[..., 3] >= 13) & (truth_frame[..., 3] <= 242)
-    return {"count": err.size, "sum_abs": float(np.abs(err).sum()), "max": int(np.abs(err).max()),
-            "edge_count": int(edge.sum()) * 3, "edge_sum": float(err[edge].sum())}
-
-
-def add_stats(total, s):
-    if total is None:
-        return dict(s)
-    out = {k: total[k] + s[k] for k in ("count", "sum_abs", "edge_count", "edge_sum")}
-    out["max"] = max(total["max"], s["max"])
-    return out
-
-
-def diff(a, b):
-    d = np.abs(a.astype(np.int64) - b.astype(np.int64))
-    return int(d.max()), float(d.mean())
-
-
 # ---- the browser ---------------------------------------------------------------------------------------------------
 
 class Sink:
@@ -684,10 +640,12 @@ def bg_name(bg):
 def build_jobs():
     jobs, files = [], {}
 
-    def job(name, clip_path, meta, at_us, linear, want_output=True, scene=None, matrix="bt709", full=False, shift=0.25):
+    def job(name, clip_path, meta, at_us, linear, want_output=True, scene=None, matrix="bt709", full=False, shift=0.25, kind="plain",
+            want_pre=False, source=False):
         files[os.path.basename(clip_path)] = clip_path
         jobs.append({"name": name, "clip": os.path.basename(clip_path), "meta": meta, "at_us": at_us, "linear": linear,
-                     "default_matrix": matrix, "default_full_range": full, "chroma_shift": shift, "want_output": want_output, "scene": scene})
+                     "default_matrix": matrix, "default_full_range": full, "chroma_shift": shift, "want_output": want_output, "scene": scene,
+                     "kind": kind, "want_pre": want_pre, "source": source})
 
     for clip in M4:
         path = sample("m4", clip + ".webm")
@@ -719,6 +677,14 @@ def build_jobs():
         for filt in ("nearest", "linear"):
             job(f"native_premul.f20.{cs}.zoom2{filt}", path, meta, frame_time(20), linear,
                 scene={"bg": (128, 128, 128), "blend": "premultiplied", "zoom": 2, "filter": filt})
+    # M7: the keyed clips, the edge pass, and a keyed clip's source picture
+    for path, meta, tag, kind in m7_cases():
+        clip = os.path.splitext(os.path.basename(path))[0]
+        for cs in ("gamma", "linear"):
+            job(f"{clip}.f{M7_FRAME}.{cs}.{tag}", path, meta, frame_time(M7_FRAME), cs == "linear", kind=kind, want_pre=(kind == "edge"),
+                scene={"bg": BACKGROUNDS[0], "blend": "premultiplied"})
+    path = sample("m7", "keyed_green_warm.webm")
+    job(f"keyed_green_warm.f{M7_FRAME}.gamma.source", path, read(sidecar_of(path), "r"), frame_time(M7_FRAME), False, kind="source", source=True)
     return jobs, files
 
 
@@ -746,7 +712,8 @@ def part_b(args, truth):
                 for j in jobs:
                     if j["clip"] == name and j["meta"] == meta and j["at_us"] not in frames:
                         frames[j["at_us"]] = Frame(srv.frame(cid, at_us=j["at_us"])[1])
-                infos[(name, meta)] = (opened["info"], frames)
+                lut = srv.request(f"/api/clips/{cid}/lut")[2] if opened["info"]["lut_size"] else None
+                infos[(name, meta)] = (opened["info"], frames, lut)
     finally:
         srv.quit()
         sink.close()
@@ -756,9 +723,9 @@ def part_b(args, truth):
     worst = {"gamma": (0, 0.0, ""), "linear": (0, 0.0, "")}
     n_out = 0
     for j in jobs:
-        if not j["want_output"] or j["name"] + ".output" not in R:
+        if not j["want_output"] or j["kind"] != "plain" or j["name"] + ".output" not in R:
             continue
-        info, frames = infos[(j["clip"], j["meta"])]
+        info, frames, _ = infos[(j["clip"], j["meta"])]
         out, pts = R[j["name"] + ".output"]
         frame = frames[j["at_us"]]
         matrix = "bt709" if info["matrix"] == 2 else "bt601" if info["matrix"] == 1 else j["default_matrix"]
@@ -774,7 +741,8 @@ def part_b(args, truth):
             worst[cs] = (mx, mean, j["name"])
     for cs in ("gamma", "linear"):
         check(worst[cs][0] <= 1, f"shader output = CPU reference within 1 level, {cs} (worst: max {worst[cs][0]}, mean {worst[cs][1]:.4f}, {worst[cs][2]})")
-    check(n_out == sum(1 for j in jobs if j["want_output"]), f"{n_out} outputs compared (every alpha mode, matrix, range, chroma position, odd sizes)")
+    check(n_out == sum(1 for j in jobs if j["want_output"] and j["kind"] == "plain"),
+          f"{n_out} outputs compared (every alpha mode, matrix, range, chroma position, odd sizes)")
     packed = R["packed_right_premul.f0.gamma." + bg_name(BACKGROUNDS[0]) + ".output"][0]
     check(packed.shape == (TRUTH_H, TRUTH_W, 4), "a packed clip's output has the picture's size, not the coded frame's", packed.shape)
 
@@ -847,22 +815,92 @@ def part_b(args, truth):
         inside = (lin.astype(np.int64) >= up(lo) - 1) & (lin.astype(np.int64) <= up(hi) + 1)
         check(lin.shape == near.shape and bool(inside.all()) and not np.array_equal(lin, near),
               f"magnified 2x with the bilinear filter: every pixel lies between its neighbours [{cs}]", float(inside.mean()))
+    part_b_m7(jobs, infos, R)
     return R, gl
 
 
+def part_b_m7(jobs, infos, R):
+    """B5 the keyed lookup, B6 the edge pass: the browser against core/tests/reference.py."""
+    def settings(j, info):
+        matrix = "bt709" if info["matrix"] == 2 else "bt601" if info["matrix"] == 1 else j["default_matrix"]
+        full = info["color_range"] == 2 or (info["color_range"] != 1 and j["default_full_range"])
+        return matrix, full, j["chroma_shift"]
+
+    for cs in ("gamma", "linear"):
+        worst, means, over, values, n = (0, ""), [], 0, 0, 0
+        for j in jobs:
+            if j["kind"] != "keyed" or j["linear"] != (cs == "linear") or j["name"] + ".output" not in R:
+                continue
+            info, frames, lut = infos[(j["clip"], j["meta"])]
+            ref = cpu_output(frames[j["at_us"]], info, *settings(j, info), j["linear"], lut)
+            out = R[j["name"] + ".output"][0]
+            if out.shape != ref.shape:
+                check(False, f"{j['name']}: the keyed output has the picture's size", (out.shape, ref.shape))
+                continue
+            d = np.abs(out.astype(np.int64) - ref.astype(np.int64))
+            n += 1
+            means.append(float(d.mean()))
+            over += int((d > 2).sum())
+            values += d.size
+            if int(d.max()) > worst[0]:
+                worst = (int(d.max()), j["name"])
+        mean = sum(means) / max(len(means), 1)
+        share = over / max(values, 1)
+        check(n == len(KEYED) and worst[0] <= KEYED_MAX[cs] and mean <= KEYED_MEAN[cs] and share <= 1e-4,
+              f"keyed output = CPU reference (table lookup), {cs}: {n} clips, max {worst[0]} <= {KEYED_MAX[cs]} ({worst[1]}), mean {mean:.4f} <= "
+              f"{KEYED_MEAN[cs]}, more than 2 on {over} of {values} values")
+    j = next(j for j in jobs if j["kind"] == "source")
+    info, frames, lut = infos[(j["clip"], j["meta"])]
+    got = R.get(j["name"] + ".output")
+    ref = cpu_first_pass(frames[j["at_us"]], info, *settings(j, info), False, lut, source=True)
+    check(got is not None and got[0].shape == ref.shape and diff(got[0], ref)[0] <= 1 and int(got[0][..., 3].min()) == 255,
+          "a keyed clip's source view: the picture as it is in the file, opaque, within 1 level of the CPU reference",
+          None if got is None else diff(got[0], ref))
+
+    for cs in ("gamma", "linear"):
+        pre_worst, out_worst, chain_worst, n = (0, ""), (0, ""), (0, 0.0, ""), 0
+        for j in jobs:
+            if j["kind"] != "edge" or j["linear"] != (cs == "linear") or j["name"] + ".output" not in R or j["name"] + ".pre" not in R:
+                continue
+            info, frames, lut = infos[(j["clip"], j["meta"])]
+            if not edge_active(info):
+                check(False, f"{j['name']}: the core switched the edge pass on", info)
+                continue
+            frame = frames[j["at_us"]]
+            pre, out = R[j["name"] + ".pre"][0], R[j["name"] + ".output"][0]
+            # the first pass always delivers encoded values to the edge pass, whatever the colour space
+            pre_ref = cpu_first_pass(frame, info, *settings(j, info), False, lut)
+            limit = 2 if info["alpha_mode"] == 4 else 1
+            mx = diff(pre, pre_ref)[0] if pre.shape == pre_ref.shape else 999
+            if mx - limit > pre_worst[0]:
+                pre_worst = (mx - limit, f"{j['name']} max {mx}, limit {limit}")
+            # the edge pass on exactly what the card's first pass delivered
+            edge_ref = cpu_edge(pre, info["edge_weight"], info["edge_denoise"], j["linear"])
+            mx = diff(out, edge_ref)[0] if out.shape == edge_ref.shape else 999
+            if mx > out_worst[0]:
+                out_worst = (mx, j["name"])
+            mx, mean = diff(out, cpu_output(frame, info, *settings(j, info), j["linear"], lut))
+            if mx > chain_worst[0]:
+                chain_worst = (mx, mean, j["name"])
+            n += 1
+        check(n == 6 and pre_worst[0] <= 0, f"edge pass, what the first pass hands over = CPU reference [{cs}]: {n} pictures within 1 level (keyed: 2)", pre_worst)
+        check(n == 6 and out_worst[0] <= (2 if cs == "linear" else 1),
+              f"edge pass output = CPU reference of the pass on the same input [{cs}]: max {out_worst[0]} <= {2 if cs == 'linear' else 1} ({out_worst[1]})")
+        print(f"INFO  edge pass, both passes on the CPU against the browser [{cs}]: max {chain_worst[0]}, mean {chain_worst[1]:.4f} ({chain_worst[2]})")
+    # the pass really changes the picture as asked
+    off = R.get(f"edge_shapes.f{M7_FRAME}.gamma.shrink1.pre")
+    on = R.get(f"edge_shapes.f{M7_FRAME}.gamma.shrink1.output")
+    if off is not None and on is not None:
+        a0, a1 = off[0][..., 3].astype(np.int64), on[0][..., 3].astype(np.int64)
+        check(bool((a1 <= a0).all()) and int((a0 >= 128).sum()) - int((a1 >= 128).sum()) > 300,
+              "edge pass, shrink 1 on the shapes clip: alpha never rises, and several hundred edge pixels drop below one half",
+              int((a0 >= 128).sum()) - int((a1 >= 128).sum()))
+        dn = R.get(f"edge_shapes.f{M7_FRAME}.gamma.denoise1.output")
+        check(dn is not None and int(dn[0][18:27, 146:164, 3].max()) <= 8 and int(dn[0][50, 60, 3]) >= 250,
+              "edge pass, denoise 1 on the shapes clip: the 1 x 1 specks are gone, the rectangle is still opaque")
+
+
 # ---- against Unity -------------------------------------------------------------------------------------------------
-
-def write_png(path, rgb):
-    h, w, _ = rgb.shape
-    rows = b"".join(b"\x00" + rgb[r].tobytes() for r in range(h))
-
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
-
-    with open(path, "wb") as f:
-        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) +
-                chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
-
 
 def part_c(R, gl, folder, cs):
     print(f"== C: against Unity [{cs}]")
@@ -879,7 +917,8 @@ def part_c(R, gl, folder, cs):
     same_card = bool(card) and card.group(1) in (gl.get("renderer") or "")
     print(f"INFO  the browser draws on {'the same' if same_card else 'ANOTHER'} graphics card as Unity")
     strict = same_card or cs == "gamma"
-    groups = {"output": [], "scene": [], "control": []}
+    groups = {"output": [], "scene": [], "control": [], "m7 output": [], "m7 scene": []}
+    m7_tags = {tag for _, _, tag, _ in m7_cases()}
     missing = []
     for name in sorted(os.listdir(folder)):
         if not name.endswith(".rgba"):
@@ -899,16 +938,23 @@ def part_c(R, gl, folder, cs):
         channels = slice(0, 4) if kind == "output" else slice(0, 3)   # a composite's alpha channel is not part of the picture
         mx, mean = diff(mine[..., channels], theirs[..., channels])
         over = int((np.abs(mine[..., channels].astype(np.int64) - theirs[..., channels].astype(np.int64)) > UNITY_MAX).sum())
-        groups["control" if what in ("straight", "flag") else kind].append((mx, mean, key, over, mine[..., channels].size))
-        if kind == "scene" and frame == "f20" and what in (bg_name(BACKGROUNDS[2]), "flag"):
+        group = "control" if what in ("straight", "flag") else ("m7 " + kind) if what in m7_tags else kind
+        groups[group].append((mx, mean, key, over, mine[..., channels].size))
+        if kind == "scene" and frame == "f20" and what in (bg_name(BACKGROUNDS[2]), "flag", "keyed", "mix", "keyededge"):
             d = np.abs(mine[..., :3].astype(np.int64) - theirs[..., :3].astype(np.int64))
             gap = np.full((mine.shape[0], 4, 3), 40, dtype=np.uint8)
             sheet = np.concatenate([theirs[..., :3], gap, mine[..., :3], gap, np.clip(d * 64, 0, 255).astype(np.uint8)], axis=1)
             write_png(work("compare", f"{cs}_{clip}_{what}_unity_preview_diffx64.png"), sheet)
     check(not missing, "every picture Unity dumped has its counterpart from the preview", missing[:5])
+    n7 = len(m7_cases())
     for group, label, want in (("output", "the shader's output (premultiplied RGBA)", 12), ("scene", "the composite over three backgrounds", 36),
-                               ("control", "the two controls (wrong flag: output and composite; straight-alpha shader)", 36)):
+                               ("control", "the two controls (wrong flag: output and composite; straight-alpha shader)", 36),
+                               ("m7 output", "M7, keyed clips and the edge pass: the output (premultiplied RGBA)", n7),
+                               ("m7 scene", "M7, keyed clips and the edge pass: the composite over white", n7)):
         rows = groups[group]
+        if not rows and group.startswith("m7"):
+            print(f"SKIP  Unity [{cs}]: {label}: the dump has no M7 pictures (run_editmode_tests.ps1 -M7Cases)")
+            continue
         if not rows:
             check(False, f"Unity [{cs}]: {label}: nothing to compare")
             continue
@@ -921,6 +967,14 @@ def part_c(R, gl, folder, cs):
         if strict:
             check(len(rows) == want and mx <= UNITY_MAX and mean <= UNITY_MEAN,
                   f"preview = Unity, {label} [{cs}]: {len(rows)} pictures, max {mx} <= {UNITY_MAX}, mean {mean:.4f} <= {UNITY_MEAN}")
+        elif group.startswith("m7"):
+            # Another card, Linear, M7 (set AFTER seeing the data, docs/m7-notes.md): the two cards round an alpha that
+            # falls on a half differently (1 level), and the sRGB curve stretches that where a value is nearly black:
+            # the colour stored at alpha 1 or 2 moves by up to 18 levels, a dark channel under alpha 254 over white by
+            # 13. The maximum says nothing there; the share of values that are more than 2 apart and the mean do.
+            check(len(rows) == want and over <= 1e-3 * total and mean <= 0.5,
+                  f"preview on another graphics card ~ Unity, {label} [{cs}]: {len(rows)} pictures, more than {UNITY_MAX} on {over} of {total} "
+                  f"values (<= 1 in 1,000), mean {mean:.4f} <= 0.5 (max {mx}: an alpha rounded the other way, stretched near black)")
         else:
             check(len(rows) == want and mx <= 4 and over <= 1e-4 * total and mean <= UNITY_MEAN,
                   f"preview on another graphics card ~ Unity, {label} [{cs}]: {len(rows)} pictures, max {mx} <= 4, more than {UNITY_MAX} "
@@ -936,7 +990,9 @@ def part_d(args):
     with open(override, "w") as f:
         f.write('{"schema":1,"alpha_mode":"opaque"}')
     packed = sample("m4", "packed_bottom_straight.webm")
+    keyed = sample("m7", "keyed_green_warm.webm")
     files = {"packed_bottom_straight.webm": packed, "packed_bottom_straight.acmeta.json": sidecar_of(packed),
+             "keyed_green_warm.webm": keyed, "keyed_green_warm.acmeta.json": sidecar_of(keyed),
              "opaque_override.json": override, "alpha_native.webm": sample("m0", "alpha_native.webm"), "garbage.webm": garbage,
              "native_premul.webm": first, "native_premul.acmeta.json": sidecar_of(first)}
     sink = Sink([], files)
@@ -948,7 +1004,7 @@ def part_d(args):
         items = report.get("ui", [])
         for item in items:
             check(item["ok"], "page: " + item["label"], item["detail"])
-        check(len(items) >= 30, f"{len(items)} things were tried on the page")
+        check(len(items) >= 44, f"{len(items)} things were tried on the page")
         check(report.get("errors") == [], "no script error on the page", report.get("errors"))
         # what the page had on screen = the CPU reference of the same frame
         cid = srv.upload("native_premul.webm", read(first))
@@ -978,10 +1034,22 @@ def main():
     ap.add_argument("--unity-gamma", default="")
     ap.add_argument("--unity-linear", default="")
     ap.add_argument("--only", default="")
+    ap.add_argument("--write-m7-cases", default="", help="write the M7 clips and one sidecar per picture into this folder "
+                    "(for the Unity tests: run_editmode_tests.ps1 -M7Cases) and stop")
     args = ap.parse_args()
     CLI = os.path.abspath(args.cli)
     WORK = os.path.abspath(args.workdir)
     os.makedirs(WORK, exist_ok=True)
+    if args.write_m7_cases:
+        os.makedirs(args.write_m7_cases, exist_ok=True)
+        for path, meta, tag, _ in m7_cases():
+            clip = os.path.splitext(os.path.basename(path))[0]
+            with open(os.path.join(args.write_m7_cases, clip + ".webm"), "wb") as f:
+                f.write(read(path))
+            with open(os.path.join(args.write_m7_cases, f"{clip}.{tag}.acmeta.json"), "w", encoding="utf-8", newline="\n") as f:
+                f.write(meta)
+        print(f"wrote {len(m7_cases())} cases to {args.write_m7_cases}")
+        return 0
     only = args.only.upper()
 
     truth = np.fromfile(args.truth, dtype=np.uint8).reshape(len(TRUTH_FRAMES), TRUTH_H, TRUTH_W, 4)

@@ -11,7 +11,8 @@ set(AC_PREVIEW_ASSETS
   "/autotest.js|tools/preview/www/autotest.js|application/javascript"
   "/uitest.html|tools/preview/www/uitest.html|text/html"
   "/uitest.js|tools/preview/www/uitest.js|application/javascript"
-  "/shaders/alphaclip_yuv_to_rgba.frag.glsl|shaders/alphaclip_yuv_to_rgba.frag.glsl|text/plain")
+  "/shaders/alphaclip_yuv_to_rgba.frag.glsl|shaders/alphaclip_yuv_to_rgba.frag.glsl|text/plain"
+  "/shaders/alphaclip_edge.frag.glsl|shaders/alphaclip_edge.frag.glsl|text/plain")
 set(AC_PREVIEW_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/preview_assets.txt")
 set(AC_PREVIEW_GENERATED "${CMAKE_CURRENT_BINARY_DIR}/preview_assets.cpp")
 set(AC_PREVIEW_SOURCES "")
@@ -31,10 +32,11 @@ add_custom_command(
   COMMENT "Embedding the preview page"
   VERBATIM)
 
-add_executable(alphaclip main.cpp util.cpp inspect.cpp verify.cpp encode.cpp preview.cpp http_server.cpp
+add_executable(alphaclip main.cpp util.cpp inspect.cpp verify.cpp encode.cpp key.cpp preview.cpp http_server.cpp
   "${AC_PREVIEW_GENERATED}")
 target_link_libraries(alphaclip PRIVATE alphaclip_core)
-# inspect / verify use the core's internal container analysis (core/src/analyze.h), not only the C ABI.
+# inspect / verify use the core's internal container analysis (core/src/analyze.h) and key the keying rule
+# (core/src/keylut.h), not only the C ABI.
 target_include_directories(alphaclip PRIVATE "${CMAKE_CURRENT_LIST_DIR}/../../core/src" "${CMAKE_CURRENT_LIST_DIR}")
 target_compile_features(alphaclip PRIVATE cxx_std_17)
 if(MSVC)

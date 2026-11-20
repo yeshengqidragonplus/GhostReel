@@ -25,7 +25,8 @@ class Info(C.Structure):
                 ("packet_count", C.c_int64), ("loop_period_us", C.c_int64),
                 ("alpha_mode", C.c_int32), ("premultiplied", C.c_int32), ("color_range", C.c_int32),
                 ("matrix", C.c_int32), ("loop_hint", C.c_int32), ("alpha_x", C.c_int32), ("alpha_y", C.c_int32),
-                ("reserved", C.c_int32)]
+                ("lut_size", C.c_int32), ("edge_shrink", C.c_float), ("edge_feather", C.c_float),
+                ("edge_denoise", C.c_float), ("edge_weight", C.c_float * 3)]
 
 
 class Frame(C.Structure):
@@ -56,6 +57,7 @@ def load(path):
     lib.ac_open_memory.argtypes = [C.c_char_p, C.c_size_t, C.c_char_p, C.POINTER(P)]
     lib.ac_open_file.argtypes = [C.c_char_p, C.c_char_p, C.POINTER(P)]
     lib.ac_get_info.argtypes = [P, C.POINTER(Info)]
+    lib.ac_get_lut.argtypes = [P, C.POINTER(C.POINTER(C.c_ubyte)), C.POINTER(C.c_int32), C.POINTER(C.c_int32)]
     lib.ac_seek.argtypes = [P, C.c_int64]
     lib.ac_decode_next.argtypes = [P, C.POINTER(Frame)]
     lib.ac_set_queue_depth.argtypes = [P, C.c_int32]
@@ -226,7 +228,7 @@ def main():
     a = ap.parse_args()
     work = os.path.abspath(a.workdir)
     os.makedirs(work, exist_ok=True)
-    check(C.sizeof(Info) == 80 and C.sizeof(Frame) == 72 and C.sizeof(Stats) == 40, "ctypes struct sizes match the ABI (80 / 72 / 40)",
+    check(C.sizeof(Info) == 104 and C.sizeof(Frame) == 72 and C.sizeof(Stats) == 40, "ctypes struct sizes match the ABI (104 / 72 / 40)",
           (C.sizeof(Info), C.sizeof(Frame), C.sizeof(Stats)))
     lib = load(os.path.abspath(a.dll))
     check(lib.ac_version().startswith(b"0."), f"ac_version: {lib.ac_version().decode()}")

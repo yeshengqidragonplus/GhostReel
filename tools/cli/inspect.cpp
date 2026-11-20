@@ -3,7 +3,8 @@
 // Prints what is in the file and how the core reads it, one "key: value" line each (easy to parse):
 //   file, file_size, codec, video_size, frame_rate, duration_us, packets, clusters, keyframes,
 //   seek_granularity_frames, cues, alpha_stream, sidecar, metadata_schema, playable, and for a playable clip
-//   alpha_mode, content_size, alpha_origin, premultiplied, color_range, matrix, loop_hint.
+//   alpha_mode, content_size, alpha_origin, premultiplied, color_range, matrix, loop_hint, edge, and for a keyed clip
+//   the parameters its lookup table was built from.
 // Nothing is decoded. The sidecar defaults to `<clip>.acmeta.json` next to the clip when that exists.
 // Exit code: 0 when the file could be read as WebM (even when the core refuses to play it: see `playable`), 1 when not.
 // The same report is shown by the preview page (InspectReport, used by preview.cpp).
@@ -30,6 +31,7 @@ const char* ModeName(int mode) {
     case AC_ALPHA_PACKED_RIGHT: return "packed_right";
     case AC_ALPHA_PACKED_BOTTOM: return "packed_bottom";
     case AC_ALPHA_NATIVE: return "native_alpha";
+    case AC_ALPHA_KEYED: return "keyed";
     default: return "unknown";
   }
 }
@@ -172,6 +174,23 @@ bool InspectReport(const std::vector<uint8_t>& data, const std::string& file_lab
   Appendf(out, "matrix: %s\n", info.matrix == AC_MATRIX_BT601 ? "bt601"
                                : info.matrix == AC_MATRIX_BT709 ? "bt709" : "unspecified");
   Appendf(out, "loop_hint: %s\n", info.loop_hint ? "yes" : "no");
+  if (info.edge_weight[0] < 1.0f || info.edge_denoise > 0.0f) {
+    Appendf(out, "edge: shrink %g, feather %g, denoise %g (weights %.4f %.4f %.4f)\n", static_cast<double>(info.edge_shrink),
+            static_cast<double>(info.edge_feather), static_cast<double>(info.edge_denoise),
+            static_cast<double>(info.edge_weight[0]), static_cast<double>(info.edge_weight[1]),
+            static_cast<double>(info.edge_weight[2]));
+  } else {
+    Appendf(out, "edge: off\n");
+  }
+  if (info.alpha_mode == AC_ALPHA_KEYED) {
+    try {
+      const ac::KeyParams k = ac::ParseMeta(meta_text.c_str()).key;
+      Appendf(out, "keyed: key_color %d,%d,%d, floor %g, ceil %g, gamma %g, balance %g, despill %g\n", k.key[0], k.key[1],
+              k.key[2], k.floor, k.ceil, k.gamma, k.balance, k.despill);
+    } catch (const ac::Failure&) {
+    }
+    Appendf(out, "lookup_table: %dx%dx%d, built from the keyed parameters\n", info.lut_size, info.lut_size, info.lut_size);
+  }
   ac_close(p);
   return true;
 }

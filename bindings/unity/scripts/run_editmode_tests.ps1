@@ -31,6 +31,7 @@ param(
   [switch]$OfflineGuard,
   [string]$SnapshotDir = '',
   [string]$DumpDir = '',      # M6: the transparency tests also write what they drew as raw RGBA here (for core/tests/test_preview.py)
+  [string]$M7Cases = '',      # M7: a folder written by `test_preview.py --write-m7-cases`: keyed clips and edge-pass cases to draw (and dump)
   [string]$Method ='AlphaClip.Tests.EditModeTests.Run',
   [string]$WorkDir = $env:TEMP,
   [int]$TimeoutMinutes = 9
@@ -90,6 +91,7 @@ if ($SnapshotDir) { New-Item -ItemType Directory -Force $SnapshotDir | Out-Null;
 if ($DumpDir) { New-Item -ItemType Directory -Force $DumpDir | Out-Null; $extra += @('-acDumpDir', "`"$DumpDir`"") }
 if ($AlphaClips) { $extra += @('-acAlphaClips', "`"$AlphaClips`"") }
 if ($Truth) { $extra += @('-acTruth', "`"$Truth`"") }
+if ($M7Cases) { $extra += @('-acM7Cases', "`"$((Resolve-Path $M7Cases).Path)`"") }
 if ($Demo) {
   $rc = Invoke-Unity @('-executeMethod', 'AlphaClip.Tests.DemoScene.CreateBatch') (Join-Path $WorkDir 'unity_demo_create.log')
   if ($rc -ne 0) { Write-Host "creating the demo scene failed ($rc), see unity_demo_create.log"; exit 3 }

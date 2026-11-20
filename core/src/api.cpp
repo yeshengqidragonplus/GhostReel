@@ -20,6 +20,7 @@
 #include "alphaclip.h"
 #include "clip.h"
 #include "common.h"
+#include "keylut.h"
 #include "meta.h"
 #include "player.h"
 
@@ -27,7 +28,7 @@
 // Cocos) declare the same layout by hand. Lock it here so that a change breaks the build instead
 // of silently corrupting memory. (64-bit targets only: Windows x86_64, Android arm64.)
 #if UINTPTR_MAX == 0xFFFFFFFFFFFFFFFFu
-static_assert(sizeof(ac_info) == 80 && offsetof(ac_info, width) == 0 && offsetof(ac_info, height) == 4 &&
+static_assert(sizeof(ac_info) == 104 && offsetof(ac_info, width) == 0 && offsetof(ac_info, height) == 4 &&
                   offsetof(ac_info, content_w) == 8 && offsetof(ac_info, content_h) == 12 &&
                   offsetof(ac_info, duration_us) == 16 && offsetof(ac_info, fps) == 24 &&
                   offsetof(ac_info, has_alpha_plane) == 28 && offsetof(ac_info, packet_count) == 32 &&
@@ -35,7 +36,9 @@ static_assert(sizeof(ac_info) == 80 && offsetof(ac_info, width) == 0 && offsetof
                   offsetof(ac_info, premultiplied) == 52 && offsetof(ac_info, color_range) == 56 &&
                   offsetof(ac_info, matrix) == 60 && offsetof(ac_info, loop_hint) == 64 &&
                   offsetof(ac_info, alpha_x) == 68 && offsetof(ac_info, alpha_y) == 72 &&
-                  offsetof(ac_info, reserved) == 76,
+                  offsetof(ac_info, lut_size) == 76 && offsetof(ac_info, edge_shrink) == 80 &&
+                  offsetof(ac_info, edge_feather) == 84 && offsetof(ac_info, edge_denoise) == 88 &&
+                  offsetof(ac_info, edge_weight) == 92,
               "ac_info layout changed: update every binding");
 static_assert(sizeof(ac_frame) == 72 && offsetof(ac_frame, plane) == 0 && offsetof(ac_frame, stride) == 32 &&
                   offsetof(ac_frame, width) == 48 && offsetof(ac_frame, height) == 52 &&
@@ -56,6 +59,7 @@ struct ac_player {
   ac::ClipInfo info;
   ac::Meta meta;               // the sidecar (present == false: none was given)
   ac::Layout layout;           // what the sidecar means for this file
+  std::vector<uint8_t> lut;    // keyed mode: the colour lookup table (ac::kLutBytes), empty otherwise
   ac::FrameBuffer frame;       // the frame handed out by ac_decode_next
   std::string last_error;
   int depth = ac::Player::kDefaultDepth;
@@ -143,13 +147,17 @@ void OpenClip(ac_player* p, const uint8_t* data, size_t len, const ac::Meta& met
   p->info = p->clip->info();
   p->meta = meta;
   p->layout = ac::ResolveLayout(meta, p->info.width, p->info.height, p->info.stream_has_alpha);
+  if (p->layout.alpha_mode == AC_ALPHA_KEYED) {
+    p->lut.resize(ac::kLutBytes);
+    ac::BuildKeyLut(meta.key, p->lut.data());
+  }
 }
 
 }  // namespace
 
 extern "C" {
 
-const char* ac_version(void) { return "0.1.0-m4"; }
+const char* ac_version(void) { return "0.1.0-m7"; }
 
 ac_status ac_open_memory(const uint8_t* data, size_t len, const char* meta_json, ac_player** out) {
   if (out == nullptr) return Fail(nullptr, AC_ERR_ARG, "ac_open_memory: out is null");
@@ -204,14 +212,39 @@ ac_status ac_get_info(ac_player* player, ac_info* out) {
     out->packet_count = static_cast<int64_t>(i.packet_count);
     out->loop_period_us = i.loop_period_us;
     out->alpha_mode = l.alpha_mode;
-    out->premultiplied = m.premultiplied ? 1 : 0;
+    const bool keyed = l.alpha_mode == AC_ALPHA_KEYED;
+    out->premultiplied = (keyed || m.premultiplied) ? 1 : 0;  // the lookup table holds premultiplied colour
     out->color_range = m.color_range;
     out->matrix = m.matrix;
     out->loop_hint = m.loop_hint ? 1 : 0;
     out->alpha_x = l.alpha_x;
     out->alpha_y = l.alpha_y;
+    out->lut_size = keyed ? ac::kLutSize : 0;
+    out->edge_weight[0] = 1.0f;
+    if (l.alpha_mode != AC_ALPHA_OPAQUE) {  // without alpha there is no edge to work on
+      out->edge_shrink = static_cast<float>(m.edge_shrink);
+      out->edge_feather = static_cast<float>(m.edge_feather);
+      out->edge_denoise = static_cast<float>(m.edge_denoise);
+      ac::EdgeWeights(m.edge_shrink, m.edge_feather, out->edge_weight);
+    }
     return AC_OK;
   });
+}
+
+ac_status ac_get_lut(ac_player* player, const uint8_t** rgba, int32_t* width, int32_t* height) {
+  if (player == nullptr || rgba == nullptr || width == nullptr || height == nullptr) {
+    return Fail(player, AC_ERR_ARG, "ac_get_lut: null argument");
+  }
+  *rgba = nullptr;
+  *width = 0;
+  *height = 0;
+  if (player->lut.empty()) {
+    return Fail(player, AC_ERR_STATE, "ac_get_lut: the clip is not keyed, it has no lookup table");
+  }
+  *rgba = player->lut.data();
+  *width = ac::kLutWidth;
+  *height = ac::kLutHeight;
+  return AC_OK;
 }
 
 ac_status ac_seek(ac_player* player, int64_t pts_us) {

@@ -77,6 +77,7 @@ const char* ModeName(int mode) {
     case AC_ALPHA_PACKED_RIGHT: return "packed_right";
     case AC_ALPHA_PACKED_BOTTOM: return "packed_bottom";
     case AC_ALPHA_NATIVE: return "native_alpha";
+    case AC_ALPHA_KEYED: return "keyed";
     default: return "unknown";
   }
 }
@@ -134,8 +135,29 @@ struct AlphaStats {
   int max = 0;
   uint64_t transparent = 0;       // pixels with alpha <= 2
   uint64_t transparent_dark = 0;  // ... whose luma is black (or nearly)
+  uint64_t opaque = 0;            // pixels with alpha >= 253 (counted for keyed clips)
+  uint64_t pixels = 0;            // pixels looked at (keyed clips)
   bool any = false;
 };
+
+// A keyed clip has no alpha of its own: this is the alpha its lookup table gives the picture (every 2nd pixel of every
+// 2nd row is enough for the statistics).
+void ScanKeyedAlpha(const ac_frame& f, const ac_info& info, const uint8_t* lut, AlphaStats* s) {
+  const YuvToRgb convert(info.matrix == AC_MATRIX_BT709, info.color_range == AC_RANGE_FULL);
+  s->any = true;
+  for (int y = 0; y < info.content_h; y += 2) {
+    for (int x = 0; x < info.content_w; x += 2) {
+      double rgb[3];
+      convert.Pixel(f, x, y, rgb);
+      const int a = static_cast<int>(LutAlpha(lut, rgb) * 255.0 + 0.5);
+      s->min = std::min(s->min, a);
+      s->max = std::max(s->max, a);
+      ++s->pixels;
+      if (a <= 2) ++s->transparent;
+      else if (a >= 253) ++s->opaque;
+    }
+  }
+}
 
 // Looks at the alpha the clip really uses: the A plane (native_alpha) or the luma of the alpha image (packed).
 void ScanAlpha(const ac_frame& f, const ac_info& info, AlphaStats* s) {
@@ -369,6 +391,16 @@ int RunVerify(const VerifyOptions& o) {
     }
   }
 
+  const bool keyed = info.alpha_mode == AC_ALPHA_KEYED;
+  const uint8_t* lut = nullptr;
+  if (keyed) {
+    int32_t lw = 0, lh = 0;
+    if (ac_get_lut(player.p, &lut, &lw, &lh) != AC_OK) {
+      r.Fail("open", ac_last_error(player.p));
+      return r.Finish();
+    }
+  }
+
   std::vector<uint64_t> hashes;
   std::vector<int64_t> frame_pts;
   std::vector<uint8_t> ref_frame(ref_on ? frame_bytes : 0);
@@ -387,7 +419,8 @@ int RunVerify(const VerifyOptions& o) {
     }
     hashes.push_back(HashFrame(f));
     frame_pts.push_back(f.pts_us);
-    if (info.alpha_mode != AC_ALPHA_OPAQUE) ScanAlpha(f, info, &alpha);
+    if (keyed) ScanKeyedAlpha(f, info, lut, &alpha);
+    else if (info.alpha_mode != AC_ALPHA_OPAQUE) ScanAlpha(f, info, &alpha);
     if (ref_on) {
       const size_t got = ffmpeg.ReadFully(ref_frame.data(), frame_bytes);
       if (got != frame_bytes) {
@@ -411,7 +444,19 @@ int RunVerify(const VerifyOptions& o) {
   }
 
   // ---- alpha -----------------------------------------------------------------------------------------------------
-  if (decode_error.empty() && info.alpha_mode != AC_ALPHA_OPAQUE && alpha.any) {
+  if (decode_error.empty() && keyed && alpha.any) {
+    const double total = static_cast<double>(std::max<uint64_t>(1, alpha.pixels));
+    const double transparent = 100.0 * static_cast<double>(alpha.transparent) / total;
+    const double opaque = 100.0 * static_cast<double>(alpha.opaque) / total;
+    r.Ok("alpha", Fmt("keyed: the lookup table makes %.1f%% of the picture transparent, %.1f%% opaque, %.1f%% in between "
+                      "(values %d..%d)", transparent, opaque, 100.0 - transparent - opaque, alpha.min, alpha.max));
+    if (transparent < 1.0) {
+      r.Warn("alpha", "under 1% of the picture becomes transparent: is keyed.key_color the colour of the screen?");
+    }
+    if (opaque < 0.1) {
+      r.Warn("alpha", "almost nothing of the picture stays opaque: the keying parameters remove the subject too");
+    }
+  } else if (decode_error.empty() && info.alpha_mode != AC_ALPHA_OPAQUE && alpha.any) {
     if (alpha.min == alpha.max) {
       r.Warn("alpha", Fmt("the alpha is %d in every pixel of every frame: the clip has no transparency to speak of "
                           "(was the alpha lost on the way in?)",

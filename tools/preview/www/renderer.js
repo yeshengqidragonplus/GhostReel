@@ -2,6 +2,9 @@
 //
 //   1. "output":  Y/U/V[/A] planes -> premultiplied RGBA at the picture's size, with the master shader
 //                 (shaders/alphaclip_yuv_to_rgba.frag.glsl, used as it is). This is AlphaClipPlayer.Output in Unity.
+//                 A keyed clip also gets its colour lookup table here. When the clip asks for the edge pass, the
+//                 first pass goes into an intermediate target ("pre", plain RGBA8, encoded values) and
+//                 shaders/alphaclip_edge.frag.glsl turns that into the output.
 //   2. "scene":   a background, then the output drawn as a quad with blending One / OneMinusSrcAlpha, as a scene or
 //                 a UI would. A third trivial step copies the scene to the canvas.
 //
@@ -104,9 +107,15 @@ void main() {
 
 const FULL = [-1, -1, 1, 1];
 
+// True when the clip's picture goes through the edge pass (ac_info.edge_weight / edge_denoise; never when opaque).
+export function edgeActive(info) {
+  return !!info && info.alpha_mode !== 0 && !!info.edge_weight && (info.edge_weight[0] < 1 || info.edge_denoise > 0);
+}
+
 export class Renderer {
-  // `yuvFragmentSource` is the text of shaders/alphaclip_yuv_to_rgba.frag.glsl.
-  constructor(canvas, yuvFragmentSource) {
+  // `yuvFragmentSource` is the text of shaders/alphaclip_yuv_to_rgba.frag.glsl, `edgeFragmentSource` that of
+  // shaders/alphaclip_edge.frag.glsl.
+  constructor(canvas, yuvFragmentSource, edgeFragmentSource) {
     const gl = canvas.getContext('webgl2', {
       alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: false,
       preserveDrawingBuffer: false, powerPreference: 'high-performance',
@@ -120,6 +129,7 @@ export class Renderer {
     gl.disable(gl.DITHER);
 
     this.progYuv = this._program(VS, yuvFragmentSource);
+    this.progEdge = this._program(VS, edgeFragmentSource);
     this.progBackground = this._program(VS, FS_BACKGROUND);
     this.progPicture = this._program(VS, FS_PICTURE);
     this.progPresent = this._program(VS, FS_PRESENT);
@@ -135,6 +145,9 @@ export class Renderer {
 
     this.white = this._plane(1, 1, gl.NEAREST);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RED, gl.UNSIGNED_BYTE, new Uint8Array([255]));
+    this.lut = null;       // the keyed clip's lookup table (RGBA8, 1024 x 32), or null
+    this.pre = null;       // the first pass when the edge pass follows it
+    this.preValid = false;
 
     this.clip = null;      // the clip's ac_info as the server reports it
     this.planes = null;    // {y, u, v, a}
@@ -154,9 +167,21 @@ export class Renderer {
     };
   }
 
-  // A new clip (or the same clip opened with other metadata): plane textures of the coded size.
+  // A new clip (or the same clip opened with other metadata): plane textures of the coded size. When the planes
+  // keep their layout (the same clip with other metadata) the textures and the frame in them stay, so the picture
+  // does not blink while a parameter is being changed; a different clip is announced with forget().
   setClip(info) {
     const gl = this.gl;
+    const old = this.clip;
+    if (old && this.planes && old.width === info.width && old.height === info.height &&
+        !!old.has_alpha_plane === !!info.has_alpha_plane) {
+      this.clip = info;
+      if (!info.lut_size && this.lut) {
+        gl.deleteTexture(this.lut);
+        this.lut = null;
+      }
+      return;
+    }
     if (this.planes) {
       for (const t of Object.values(this.planes)) if (t) gl.deleteTexture(t);
     }
@@ -169,6 +194,25 @@ export class Renderer {
       a: info.has_alpha_plane ? this._plane(w, h, gl.NEAREST) : null,
     };
     this.hasFrame = false;
+    if (this.lut) gl.deleteTexture(this.lut);
+    this.lut = null;
+  }
+
+  // The lookup table of a keyed clip: 1024 x 32 RGBA bytes as ac_get_lut delivers them. Call it after setClip.
+  setLut(bytes) {
+    const gl = this.gl;
+    if (!bytes || bytes.length !== 1024 * 32 * 4) throw new Error('the lookup table must be 1024 x 32 RGBA');
+    if (!this.lut) {
+      this.lut = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this.lut);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 1024, 32);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.lut);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, 32, gl.RGBA, gl.UNSIGNED_BYTE, bytes);
   }
 
   // Nothing to show any more (the clip was replaced): the scene is the background alone until the next frame.
@@ -198,18 +242,28 @@ export class Renderer {
   }
 
   // Step 1. p: {matrix: 'bt601'|'bt709', fullRange: bool, chromaShift: number (0.25 = left-sited, 0 = centred),
-  // linear: bool}. The alpha mode and the premultiplied flag are the clip's (what the core read from the sidecar).
+  // linear: bool, source: bool}. The alpha mode, the premultiplied flag, the lookup table and the edge pass are the
+  // clip's (what the core read from the sidecar). `source`: the picture as it is in the file, opaque, without
+  // keying and without the edge pass (to look at a keyed clip's screen and pick its colour).
   drawOutput(p) {
     const gl = this.gl, info = this.clip;
     if (!info || !this.hasFrame) return false;
     const w = info.width, h = info.height, cw = (w + 1) >> 1, ch = (h + 1) >> 1;
     const pw = info.content_w, ph = info.content_h;
     const pcw = (pw + 1) >> 1, pch = (ph + 1) >> 1;
+    const keyed = info.alpha_mode === 4 && !p.source;
+    if (keyed && !this.lut) return false;   // the table has not arrived yet
+    const edge = !p.source && edgeActive(info);
     this.output = this._target(this.output, pw, ph, p.linear);
+    // With the edge pass the first pass delivers encoded values into a plain target; the edge pass converts.
+    if (edge) this.pre = this._target(this.pre, pw, ph, false);
+    this.preValid = edge;
+    const first = edge ? this.pre : this.output;
+    const firstLinear = edge ? false : !!p.linear;
 
     const full = !!p.fullRange;
     const prog = this.progYuv;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.output.fbo);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, first.fbo);
     gl.viewport(0, 0, pw, ph);
     gl.disable(gl.BLEND);
     gl.useProgram(prog.program);
@@ -217,6 +271,7 @@ export class Renderer {
     this._bind(prog, 'uTexU', 1, this.planes.u);
     this._bind(prog, 'uTexV', 2, this.planes.v);
     this._bind(prog, 'uTexA', 3, this.planes.a || this.white);
+    this._bind(prog, 'uTexLut', 4, keyed ? this.lut : this.white);
     gl.uniform4f(prog.u('uRect'), ...FULL);
     gl.uniform4f(prog.u('uYuvRange'), full ? 0 : 16 / 255, full ? 1 : 255 / 219, full ? 1 : 255 / 224, 0);
     gl.uniform4f(prog.u('uYuvCoeff'), ...MATRIX[p.matrix === 'bt709' ? 'bt709' : 'bt601']);
@@ -224,9 +279,23 @@ export class Renderer {
     gl.uniform2f(prog.u('uChromaTexel'), 1 / cw, 1 / ch);
     gl.uniform4f(prog.u('uContentRect'), pw / w, ph / h, info.alpha_x / w, info.alpha_y / h);
     gl.uniform4f(prog.u('uChromaClamp'), 0.5 / cw, 0.5 / ch, (pcw - 0.5) / cw, (pch - 0.5) / ch);
-    gl.uniform1f(prog.u('uAlphaMode'), info.alpha_mode);
+    gl.uniform1f(prog.u('uAlphaMode'), p.source ? 0 : info.alpha_mode);
     gl.uniform1f(prog.u('uPremultiplied'), info.premultiplied ? 1 : 0);
-    gl.uniform1f(prog.u('uLinearOutput'), p.linear ? 1 : 0);
+    gl.uniform1f(prog.u('uLinearOutput'), firstLinear ? 1 : 0);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (!edge) return true;
+
+    const ep = this.progEdge;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.output.fbo);
+    gl.useProgram(ep.program);
+    this._bind(ep, 'uTex', 0, this.pre.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.uniform4f(ep.u('uRect'), ...FULL);
+    gl.uniform2f(ep.u('uTexel'), 1 / pw, 1 / ph);
+    gl.uniform3f(ep.u('uEdgeWeights'), info.edge_weight[0], info.edge_weight[1], info.edge_weight[2]);
+    gl.uniform1f(ep.u('uEdgeDenoise'), info.edge_denoise);
+    gl.uniform1f(ep.u('uLinearOutput'), p.linear ? 1 : 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     return true;
   }
@@ -292,6 +361,8 @@ export class Renderer {
 
   // The stored bytes of a target as RGBA, rows top first (in Linear mode: the sRGB-encoded bytes).
   readOutput() { return this._read(this.output); }
+  // What the first pass drew when the edge pass followed it (null otherwise): the edge pass's input.
+  readPre() { return this.preValid ? this._read(this.pre) : null; }
   readScene() { return this._read(this.scene); }
 
   _read(target) {

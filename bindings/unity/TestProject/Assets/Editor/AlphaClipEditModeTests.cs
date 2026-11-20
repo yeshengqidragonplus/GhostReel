@@ -97,6 +97,11 @@ namespace AlphaClip.Tests
             {
                 AlphaTests(alphaClips.Split(';'), BatchTests.Arg("-acTruth"));
             }
+            string m7Cases = BatchTests.Arg("-acM7Cases");
+            if (!string.IsNullOrEmpty(m7Cases))
+            {
+                M7Tests(m7Cases);
+            }
             LeakTest(firstClip, 200, false);
         }
 

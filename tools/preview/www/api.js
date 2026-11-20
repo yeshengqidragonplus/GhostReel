@@ -47,6 +47,15 @@ export async function fetchFrame(id, query) {
   return parseFrame(await res.arrayBuffer());
 }
 
+// A keyed clip's colour lookup table as the core built it: 1024 x 32 RGBA, rows one after the other.
+export async function fetchLut(id) {
+  const res = await fetch('/api/clips/' + id + '/lut');
+  if (!res.ok) return jsonOrThrow(res);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.length !== 1024 * 32 * 4) throw new Error('lookup table of the wrong size');
+  return bytes;
+}
+
 // 32-byte little-endian header ("ACF1", width, height, flags (bit 0: alpha plane), pts_us as int64, 8 reserved
 // bytes), then the Y, U, V and (with the flag) A planes, tightly packed, rows top first.
 export function parseFrame(buffer) {

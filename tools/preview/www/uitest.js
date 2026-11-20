@@ -1,7 +1,7 @@
 // AlphaClip preview: a test of the page itself (core/tests/test_preview.py, part D, opens
 // uitest.html?sink=http://127.0.0.1:<port>). The real page runs in a frame, started with a clip on the command line;
-// this script uses it the way a person would (play, pause, step, seek, loop, change the sidecar, drop files, zoom) and
-// posts what it saw to the test's collector:
+// this script uses it the way a person would (play, pause, step, seek, loop, change the sidecar, drop files, zoom, key
+// a clip shot against a screen and tune its edge) and posts what it saw to the test's collector:
 //   GET  <sink>/file/<name>                           clips and sidecars to drop on the page
 //   POST <sink>/result?name=N&width=W&height=H&pts=P  pixels the page drew (RGBA, rows top first)
 //   POST <sink>/done                                  {"ui": [{ok, label, detail}], "errors": [...], "fatal"}
@@ -203,6 +203,66 @@ async function run() {
   check(await until(() => S().clip.name === 'native_premul.webm' && S().clip.info && S().cur && S().playing) && $('meta-error').hidden,
     'after that a good clip plays again');
   $('btn-play').click();
+
+  // 7. M7: a clip shot against a green screen, its keying parameters and the edge sliders
+  const slide = (id, value) => {
+    $(id).value = String(value);
+    $(id).dispatchEvent(new (win().Event)('input', { bubbles: true }));
+  };
+  const opaquePixels = () => {
+    const o = S().renderer.readOutput();
+    let n = 0;
+    for (let i = 3; i < o.data.length; i += 4) if (o.data[i] === 255) n++;
+    return n;
+  };
+  const cornerOf = () => Array.from(S().renderer.readOutput().data.subarray(0, 4));
+  await drop(['keyed_green_warm.webm', 'keyed_green_warm.acmeta.json']);
+  check(await until(() => S().clip.name === 'keyed_green_warm.webm' && S().clip.info && S().clip.info.alpha_mode === 4 && S().clip.lut && S().cur) &&
+    $('meta-alpha-mode').value === 'keyed' && !$('keyed-fields').hidden && $('key-color').value === '#14dc32' && Number($('key-ceil').value) > 1,
+    'a keyed clip dropped with its sidecar: keyed mode, its lookup table is there, the form shows the key colour and the ceil',
+    [$('meta-alpha-mode').value, $('key-color').value, $('key-ceil').value]);
+  $('btn-play').click();   // pause: what follows looks at one frame
+  await until(() => !S().playing && S().cur);
+  // (codec noise can leave a level or two; "transparent" is alpha 2 or less, as in the quality measurements)
+  check(cornerOf().every((v) => v <= 2), 'keyed: the screen in the corner of the picture is transparent', cornerOf());
+  const before = opaquePixels();
+  const lutBefore = S().clip.lut;
+  slide('key-ceil', 0.6);
+  check(await until(() => S().clip.lut !== lutBefore && S().cur && /"ceil": 0.6/.test($('meta-json').textContent)) && $('key-ceil-out').textContent === '0.6' &&
+    $('meta-error').hidden, 'moving the ceil slider opens the clip again with the new value and a new lookup table', $('meta-json').textContent);
+  check(opaquePixels() > before, '... and a lower ceil makes more of the picture opaque', [before, opaquePixels()]);
+  set('opt-viewmode', '3');
+  let c = cornerOf();
+  check(Math.abs(c[0] - 20) <= 3 && Math.abs(c[1] - 220) <= 3 && Math.abs(c[2] - 50) <= 3 && c[3] === 255,
+    '"source picture" shows the clip as it is in the file: the green screen, opaque', c);
+  set('opt-viewmode', '0');
+  set('key-color', '#1e32e6');   // a blue key on a green screen: nothing is keyed out
+  check(await until(() => S().cur && cornerOf()[3] === 255) && /30,\s*50,\s*230/.test($('meta-json').textContent.replace(/\n/g, ' ')),
+    'a key colour that is not the screen\'s: the screen stays', cornerOf());
+  $('key-pick').click();
+  check(S().picking && $('view').classList.contains('picking'), '"pick from the picture" waits for a click and shows the source picture');
+  const vb = $('view').getBoundingClientRect();
+  const k = $('view').width / vb.width;
+  $('view').dispatchEvent(new P('pointerdown', { clientX: vb.left + (S().rect[0] + 6) / k, clientY: vb.top + (S().rect[1] + 6) / k, pointerId: 1, bubbles: true }));
+  $('view').dispatchEvent(new P('pointerup', { clientX: vb.left + (S().rect[0] + 6) / k, clientY: vb.top + (S().rect[1] + 6) / k, pointerId: 1, bubbles: true }));
+  const picked = () => [1, 3, 5].map((i) => parseInt($('key-color').value.slice(i, i + 2), 16));
+  // (ceil is 0.6 by now, which stretches the little alpha that noise leaves on the screen: "keyed out" is 8 or less here)
+  check(await until(() => !S().picking && S().cur && cornerOf()[3] <= 8) && Math.abs(picked()[0] - 20) <= 2 && Math.abs(picked()[1] - 220) <= 2 &&
+    Math.abs(picked()[2] - 50) <= 2, 'a click on the screen takes its colour as the key colour, and the screen is keyed out again', [$('key-color').value, cornerOf()]);
+  slide('edge-shrink', 1.5);
+  check(await until(() => S().cur && S().clip.info.edge_shrink === 1.5) && $('meta-error').hidden && /"shrink": 1.5/.test($('meta-json').textContent),
+    'the shrink slider arrives in the clip (edge pass on)', $('meta-json').textContent);
+  const shrunk = opaquePixels();
+  slide('edge-feather', 1);
+  check(await until(() => S().cur && S().clip.info.edge_feather === 1 && S().clip.info.edge_shrink === 1) && $('edge-shrink').value === '1' && $('meta-error').hidden,
+    'feather 1: shrink gives way so that the two stay within 2 pixels, and the core accepts the pair', [$('edge-shrink').value, $('meta-error').textContent]);
+  slide('edge-shrink', 0);
+  slide('edge-feather', 0);
+  check(await until(() => S().cur && S().clip.info.edge_shrink === 0 && S().clip.info.edge_feather === 0 && S().clip.info.edge_weight[0] === 1) &&
+    opaquePixels() > shrunk, 'both back to 0: the edge pass is off again and the picture is wider than with shrink 1.5', [shrunk, opaquePixels()]);
+  set('meta-alpha-mode', 'opaque');
+  check(await until(() => S().cur && S().clip.info.alpha_mode === 0) && $('keyed-fields').hidden && S().clip.lut === null && cornerOf()[3] === 255,
+    'alpha_mode changed from keyed to opaque: the keyed fields go away and the picture is the opaque green-screen clip');
 }
 
 run().catch((e) => {

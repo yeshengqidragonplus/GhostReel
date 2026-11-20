@@ -35,6 +35,7 @@ add_library(alphaclip_core STATIC
   src/clip.cpp
   src/demuxer.cpp
   src/json.cpp
+  src/keylut.cpp
   src/meta.cpp
   src/player.cpp
   src/vp9_decoder.cpp)
@@ -48,6 +49,10 @@ if(MSVC)
   target_compile_options(alphaclip_core PRIVATE /W4)
 else()
   target_compile_options(alphaclip_core PRIVATE -Wall -Wextra)
+endif()
+if(NOT MSVC)
+  # The lookup table must come out the same on every platform: no fused multiply-add (arm64 would use it).
+  set_source_files_properties(src/keylut.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 if(MINGW)
   # libvpx's threaded decode needs pthreads (static winpthreads on MinGW).
@@ -67,6 +72,7 @@ if(AC_BUILD_SHARED)
     src/clip.cpp
     src/demuxer.cpp
     src/json.cpp
+    src/keylut.cpp
     src/meta.cpp
     src/player.cpp
     src/vp9_decoder.cpp)

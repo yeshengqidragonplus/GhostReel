@@ -77,6 +77,7 @@
           <option value="0" data-en="Composite">合成结果</option>
           <option value="1" data-en="Alpha only">只看 alpha</option>
           <option value="2" data-en="Colour only (premultiplied)">只看颜色(预乘后)</option>
+          <option value="3" data-en="Source picture (not keyed, no edge pass)">原始画面(不抠图、不做边缘处理)</option>
         </select></label></div>
       <div class="row"><label class="grow"><span data-en="Colour space">色彩空间</span>
         <select id="opt-colorspace">
@@ -97,6 +98,7 @@
         <div class="row"><label class="grow"><span>alpha_mode</span>
           <select id="meta-alpha-mode">
             <option>opaque</option><option>packed_right</option><option>packed_bottom</option><option>native_alpha</option>
+            <option>keyed</option>
           </select></label></div>
         <div class="row"><label><input id="meta-premultiplied" type="checkbox"> <span>premultiplied</span></label>
           <span class="muted grow right" data-en="colour in the file is already × alpha">文件里的颜色已乘过 alpha</span></div>
@@ -112,6 +114,21 @@
           <span><input id="meta-content-w" type="number" min="1" max="8192" placeholder="auto"> ×
           <input id="meta-content-h" type="number" min="1" max="8192" placeholder="auto"></span></label></div>
         <div class="row"><label><input id="meta-loop-hint" type="checkbox"> <span>loop_hint</span></label></div>
+        <div id="keyed-fields" hidden>
+          <h3 data-en="keyed: the screen and the matte">keyed:幕布色和抠图</h3>
+          <div class="row"><label class="grow"><span>key_color</span>
+            <span><input id="key-color" type="color" value="#00ff00">
+            <button id="key-pick" data-en="Pick from the picture" data-en-title="Shows the source picture; click on the screen to take its colour (the mean of 5 x 5 pixels)" title="显示原始画面,在幕布上点一下取它的颜色(5×5 像素的平均)">从画面取色</button></span></label></div>
+          <div class="row slider"><label class="grow"><span>floor</span><input id="key-floor" type="range" min="0" max="0.5" step="0.005" value="0"><output id="key-floor-out"></output></label></div>
+          <div class="row slider"><label class="grow"><span>ceil</span><input id="key-ceil" type="range" min="0.5" max="4" step="0.01" value="1"><output id="key-ceil-out"></output></label></div>
+          <div class="row slider"><label class="grow"><span>gamma</span><input id="key-gamma" type="range" min="0.2" max="5" step="0.05" value="1"><output id="key-gamma-out"></output></label></div>
+          <div class="row slider"><label class="grow"><span>balance</span><input id="key-balance" type="range" min="0" max="1" step="0.01" value="0"><output id="key-balance-out"></output></label></div>
+          <div class="row slider"><label class="grow"><span>despill</span><input id="key-despill" type="range" min="0" max="1" step="0.01" value="1"><output id="key-despill-out"></output></label></div>
+        </div>
+        <h3 data-en="edge: pixels moved inwards, softened; specks removed">edge:边缘内收、柔化、去掉孤立小点</h3>
+        <div class="row slider"><label class="grow"><span>shrink</span><input id="edge-shrink" type="range" min="0" max="2" step="0.05" value="0"><output id="edge-shrink-out"></output></label></div>
+        <div class="row slider"><label class="grow"><span>feather</span><input id="edge-feather" type="range" min="0" max="2" step="0.05" value="0"><output id="edge-feather-out"></output></label></div>
+        <div class="row slider"><label class="grow"><span>denoise</span><input id="edge-denoise" type="range" min="0" max="1" step="0.05" value="0"><output id="edge-denoise-out"></output></label></div>
       </fieldset>
       <div id="meta-error" class="error" hidden></div>
       <pre id="meta-json"></pre>

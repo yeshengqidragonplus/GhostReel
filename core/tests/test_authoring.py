@@ -447,6 +447,32 @@ def part_c(truth):
     rc, so, se = cli("encode", seq, "--out", out, "--fps", "30", "--no-verify", *common)
     check(rc == 0 and "result:" not in so and os.path.exists(out) and os.path.exists(path("noverify.acmeta.json")), "--no-verify writes the files without the check", so)
 
+    # M7: footage shot against a plain screen, --mode keyed. The M4 shape over a green screen (20,220,50), composited
+    # on the encoded values; the tool encodes it as an opaque clip, measures the screen and writes the keyed sidecar.
+    os.makedirs(path("src_green"), exist_ok=True)
+    base = f"nullsrc=s={W}x{H}:r={FPS}:d={NFRAMES / FPS}"
+    over = lambda f, k: f"(({f})*({ALPHA})+{k}*(255-({ALPHA})))/255"
+    ffmpeg("-lavfi", f"{base},format=gbrp,geq=r='{over(RED, 20)}':g='{over(GREEN, 220)}':b='{over(BLUE, 50)}',format=rgb24",
+           "-start_number", "0", "-frames:v", str(NFRAMES), path("src_green", "f_%04d.png"))
+    out = path("keyed.webm")
+    rc, so, se = cli("encode", path("src_green", "f_%04d.png"), "--out", out, "--fps", "30", "--mode", "keyed", *common)
+    meta = read_meta(path("keyed.acmeta.json")) if rc == 0 else {}
+    key = (meta.get("keyed") or {}).get("key_color", [0, 0, 0])
+    check(rc == 0 and meta.get("alpha_mode") == "keyed" and meta.get("matrix") == "bt601" and meta.get("color_range") == "limited" and
+          max(abs(a - b) for a, b in zip(key, (20, 220, 50))) <= 3 and "result: PASS" in so and "keyed: key colour" in so,
+          f"encode --mode keyed: an opaque clip plus a keyed sidecar, the screen colour measured as {key}", f"{so[-600:]}\n{se[-300:]}")
+    rc, info, _ = inspect_of(out)
+    check(rc == 0 and info.get("alpha_mode") == "keyed" and info.get("alpha_stream") == "no" and info.get("lookup_table", "").startswith("32x32x32") and
+          info.get("premultiplied") == "yes", "the keyed clip: `inspect` reads it as keyed, with no alpha stream and a lookup table", info)
+    rc, so, se = cli("verify", out, "--ffmpeg", FFDIR)
+    check(rc == 0 and "keyed: the lookup table makes" in so and "result: PASS" in so and "ffmpeg" in so,
+          "the keyed clip passes `verify` (byte comparison with ffmpeg included)", so[-500:])
+    rc, so, se = cli("encode", path("src_green", "f_%04d.png"), "--out", path("keyed_given.webm"), "--fps", "30", "--mode", "keyed", "--key-color", "24,216,54", *common)
+    check(rc == 0 and read_meta(path("keyed_given.acmeta.json"))["keyed"]["key_color"] == [24, 216, 54], "encode --mode keyed --key-color: the given colour is used", se[-300:])
+    rc, so, se = cli("encode", path("src_rgb", "f_%04d.png"), "--out", path("keyed_none.webm"), "--fps", "30", "--mode", "keyed", *common)
+    check(rc == 1 and "no screen colour could be measured" in se and not os.path.exists(path("keyed_none.acmeta.json")),
+          "encode --mode keyed of footage without a plain screen: refused with the reason, no sidecar is written", f"rc={rc} {se[-300:]}")
+
     # Refusals.
     def refuse(label, args, rc_want, text=None):
         rc, so, se = cli("encode", *args)
@@ -457,7 +483,7 @@ def part_c(truth):
     refuse("no --out", [seq, "--fps", "30"], 2)
     refuse("an input that does not exist", [path("nothing.mov"), "--out", out], 1, "does not exist")
     refuse("an image sequence without --fps", [seq, "--out", out, "--ffmpeg", FFDIR], 1, "needs --fps")
-    refuse("a bad --mode", [seq, "--out", out, "--fps", "30", "--mode", "keyed", "--ffmpeg", FFDIR], 1, "--mode must be")
+    refuse("a bad --mode", [seq, "--out", out, "--fps", "30", "--mode", "sideways", "--ffmpeg", FFDIR], 1, "--mode must be")
     refuse("a bad --matrix", [seq, "--out", out, "--fps", "30", "--matrix", "bt2020", "--ffmpeg", FFDIR], 1, "--matrix must be")
     refuse("--crf out of range", [seq, "--out", out, "--fps", "30", "--crf", "99"], 2)
     refuse("--gop 0", [seq, "--out", out, "--fps", "30", "--gop", "0"], 2)

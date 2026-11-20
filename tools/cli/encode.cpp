@@ -7,7 +7,10 @@
 //   <input>   a video file (with or without alpha: MOV/ProRes 4444, WebM with VP9 alpha, ...) or an image sequence
 //             as a printf pattern (frames/shot_%04d.png, needs --fps). The alpha of RGBA PNGs is used.
 //   --mode    auto (default: native_alpha when the input has alpha, otherwise opaque), native_alpha, packed_right,
-//             packed_bottom, opaque
+//             packed_bottom, opaque, keyed
+//             keyed: footage shot against a plain screen. It is encoded like an opaque clip, then measured as
+//             `alphaclip key` does (screen colour from the picture's border unless --key-color R,G,B is given) and
+//             the sidecar gets the "keyed" parameters; tune them afterwards with `alphaclip key` or in the preview.
 //   --straight  keep the colour as it is (the sidecar says premultiplied=false). Default: the colour is multiplied
 //             by alpha before encoding (premultiplied=true), which 4:2:0 chroma subsampling needs to stay clean at soft
 //             edges. No edge padding is done.
@@ -44,6 +47,8 @@ struct Options {
   std::string input;
   std::string out;
   std::string mode = "auto";
+  bool key_auto = true;  // keyed: measure the screen colour
+  int key[3] = {0, 255, 0};
   bool straight = false;
   std::string fps_text;  // as given: handed to ffmpeg unchanged
   double fps = 0;
@@ -207,6 +212,11 @@ int CmdEncode(int argc, char** argv) {
     if (std::strcmp(a, "--out") == 0 && NeedValue(i, argc)) o.out = argv[++i];
     else if (std::strcmp(a, "--mode") == 0 && NeedValue(i, argc)) o.mode = argv[++i];
     else if (std::strcmp(a, "--straight") == 0) o.straight = true;
+    else if (std::strcmp(a, "--key-color") == 0 && NeedValue(i, argc)) {
+      ++i;
+      o.key_auto = std::strcmp(argv[i], "auto") == 0;
+      if (!o.key_auto && !ParseKeyColor(argv[i], o.key)) return Usage();
+    }
     else if (std::strcmp(a, "--fps") == 0 && NeedValue(i, argc)) {
       o.fps_text = argv[++i];
       if (!ParseRate(o.fps_text, &o.fps)) return Usage();
@@ -236,8 +246,8 @@ int CmdEncode(int argc, char** argv) {
   }
   if (o.out.empty()) return Usage();
   if (o.mode != "auto" && o.mode != "native_alpha" && o.mode != "packed_right" && o.mode != "packed_bottom" &&
-      o.mode != "opaque") {
-    return Fail("--mode must be auto, native_alpha, packed_right, packed_bottom or opaque");
+      o.mode != "opaque" && o.mode != "keyed") {
+    return Fail("--mode must be auto, native_alpha, packed_right, packed_bottom, opaque or keyed");
   }
   if (o.matrix != "bt601" && o.matrix != "bt709") return Fail("--matrix must be bt601 or bt709");
   if (o.range != "limited" && o.range != "full") return Fail("--range must be limited or full");
@@ -263,6 +273,8 @@ int CmdEncode(int argc, char** argv) {
 
   std::string mode = o.mode;
   if (mode == "auto") mode = input_alpha ? "native_alpha" : "opaque";
+  const bool keyed = mode == "keyed";
+  if (keyed) mode = "opaque";  // the stream of a keyed clip is an ordinary opaque one
   if (mode != "opaque" && !input_alpha) {
     return Fail("the input has no alpha channel (pixel format '" + probe.pix_fmt + "'): there is nothing to store as " +
                 mode + "; use --mode opaque");
@@ -304,7 +316,7 @@ int CmdEncode(int argc, char** argv) {
   cmd.insert(cmd.end(), {"-fflags", "+bitexact", "-f", "webm", part});
 
   std::printf("encoding %s -> %s (%s, %dx%d, %.3f fps, crf %d, keyframe every %d frames, %s colour)\n", o.input.c_str(),
-              o.out.c_str(), mode.c_str(), probe.width, probe.height, fps, o.crf, gop,
+              o.out.c_str(), keyed ? "keyed" : mode.c_str(), probe.width, probe.height, fps, o.crf, gop,
               mode == "opaque" ? "opaque" : (o.straight ? "straight" : "premultiplied"));
   if (o.verbose) std::printf("%s\n", Join(cmd).c_str());
   std::fflush(stdout);
@@ -320,7 +332,29 @@ int CmdEncode(int argc, char** argv) {
     return Fail("ffmpeg failed (exit code " + std::to_string(code) + "); its message is above");
   }
 
-  const std::string meta = MetaJson(eff, mode, probe.width, probe.height);
+  std::string meta = MetaJson(eff, mode, probe.width, probe.height);
+  if (keyed) {
+    std::vector<uint8_t> bytes;
+    if (!ReadFile(part, &bytes, &error)) return Fail(error);
+    KeyOptions ko;
+    ko.key_auto = o.key_auto;
+    for (int k = 0; k < 3; ++k) ko.key[k] = o.key[k];
+    ko.matrix = o.matrix;
+    ko.range = o.range;
+    ko.loop = o.loop;
+    KeyResult kr;
+    if (!MakeKeyedMeta(bytes, ko, "alphaclip encode", &kr, &error)) {
+      std::fprintf(stderr, "error: %s; the encoded clip was kept as '%s' and no sidecar was written\n", error.c_str(),
+                   part.c_str());
+      return 1;
+    }
+    std::printf("\nkeyed: key colour %d,%d,%d (%s), floor %.3f, ceil %.3f, balance %.2f: %.1f%% of the picture transparent, "
+                "%.1f%% opaque\n",
+                kr.key[0], kr.key[1], kr.key[2], o.key_auto ? "measured on the border" : "given", kr.floor, kr.ceil,
+                kr.balance, kr.transparent * 100.0, kr.opaque * 100.0);
+    for (const std::string& warning : kr.warnings) std::printf("warning: %s\n", warning.c_str());
+    meta = kr.meta_text;
+  }
   if (!o.no_verify) {
     VerifyOptions vo;
     vo.clip_path = part;
