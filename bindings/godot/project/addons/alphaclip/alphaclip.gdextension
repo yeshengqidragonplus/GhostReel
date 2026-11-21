@@ -1,0 +1,11 @@
+; AlphaClip: VP9 / WebM video with transparency, decoded in software. See README.md in this folder.
+[configuration]
+
+entry_symbol = "alphaclip_godot_init"
+compatibility_minimum = "4.7"
+reloadable = false
+
+[libraries]
+
+windows.debug.x86_64 = "res://addons/alphaclip/bin/libalphaclip_godot.windows.template_debug.x86_64.dll"
+windows.release.x86_64 = "res://addons/alphaclip/bin/libalphaclip_godot.windows.template_release.x86_64.dll"

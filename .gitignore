@@ -25,3 +25,8 @@ bindings/unity/TestProject/Assets/StreamingAssets.meta
 # Python bytecode (tests import each other)
 __pycache__/
 *.pyc
+
+# Godot project: the editor's cache, and the extension library (a build product,
+# bindings/godot/scripts/build_godot_win64.sh copies it there)
+bindings/godot/project/.godot/
+bindings/godot/project/addons/alphaclip/bin/

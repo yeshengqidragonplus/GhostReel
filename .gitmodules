@@ -6,3 +6,7 @@
 	path = core/third_party/libwebm
 	url = https://github.com/webmproject/libwebm
 	shallow = true
+[submodule "bindings/godot/third_party/godot-cpp"]
+	path = bindings/godot/third_party/godot-cpp
+	url = https://github.com/godotengine/godot-cpp
+	shallow = true

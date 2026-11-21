@@ -1,0 +1,16 @@
+{
+	"enabled_classes": [
+		"Engine",
+		"FileAccess",
+		"Image",
+		"OS",
+		"RenderingServer",
+		"ResourceFormatLoader",
+		"ResourceLoader",
+		"SceneTree",
+		"Texture2D",
+		"VideoStream",
+		"VideoStreamPlayback",
+		"Window"
+	]
+}

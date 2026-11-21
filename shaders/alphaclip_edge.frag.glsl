@@ -4,8 +4,9 @@
 // colour of the same pixel with it; it never invents colour.
 //
 // Like alphaclip_yuv_to_rgba.frag.glsl this is the "one source" of design section 8.3: the WebGL preview uses the
-// file as it is, the Unity variant (.../Resources/AlphaClip/Edge.shader) is written by hand and must be kept equal
-// line for line; core/tests/test_preview.py compares what both draw.
+// file as it is, the Godot variant is generated from it by shaders/generate.py, the Unity variant
+// (.../Resources/AlphaClip/Edge.shader) is written by hand and must be kept equal line for line;
+// core/tests/test_preview.py compares what the preview and Unity draw.
 //
 // When the pass is on (ac_info.edge_weight[0] < 1 or ac_info.edge_denoise > 0, never for an opaque clip) the first
 // pass is drawn with uLinearOutput = 0 into a plain RGBA8 target (NOT sRGB), and this pass reads that target and
@@ -34,7 +35,7 @@
 precision highp float;
 precision highp sampler2D;
 
-uniform sampler2D uTex;
+uniform sampler2D uTex;  // filter: nearest
 uniform vec2 uTexel;
 uniform vec3 uEdgeWeights;
 uniform float uEdgeDenoise;
@@ -49,24 +50,25 @@ vec3 SrgbToLinear(vec3 c) {
   return mix(hi, lo, step(c, vec3(0.04045)));
 }
 
-float Alpha(float dx, float dy) {
-  return textureLod(uTex, vUv + vec2(dx, dy) * uTexel, 0.0).a;
+// A helper takes the coordinate as a parameter: Godot shows the built-in ones only to the entry point.
+float Alpha(vec2 uv, float dx, float dy) {
+  return textureLod(uTex, uv + vec2(dx, dy) * uTexel, 0.0).a;
 }
 
 void main() {
   vec4 c = textureLod(uTex, vUv, 0.0);
-  float l1 = Alpha(-1.0, 0.0);
-  float r1 = Alpha(1.0, 0.0);
-  float u1 = Alpha(0.0, -1.0);
-  float d1 = Alpha(0.0, 1.0);
-  float l2 = Alpha(-2.0, 0.0);
-  float r2 = Alpha(2.0, 0.0);
-  float u2 = Alpha(0.0, -2.0);
-  float d2 = Alpha(0.0, 2.0);
-  float ul = Alpha(-1.0, -1.0);
-  float ur = Alpha(1.0, -1.0);
-  float dl = Alpha(-1.0, 1.0);
-  float dr = Alpha(1.0, 1.0);
+  float l1 = Alpha(vUv, -1.0, 0.0);
+  float r1 = Alpha(vUv, 1.0, 0.0);
+  float u1 = Alpha(vUv, 0.0, -1.0);
+  float d1 = Alpha(vUv, 0.0, 1.0);
+  float l2 = Alpha(vUv, -2.0, 0.0);
+  float r2 = Alpha(vUv, 2.0, 0.0);
+  float u2 = Alpha(vUv, 0.0, -2.0);
+  float d2 = Alpha(vUv, 0.0, 2.0);
+  float ul = Alpha(vUv, -1.0, -1.0);
+  float ur = Alpha(vUv, 1.0, -1.0);
+  float dl = Alpha(vUv, -1.0, 1.0);
+  float dr = Alpha(vUv, 1.0, 1.0);
 
   float eC = min(c.a, min(min(l1, r1), min(u1, d1)));
   float eL = min(l1, min(min(l2, c.a), min(ul, dl)));

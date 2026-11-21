@@ -2,9 +2,11 @@
 // AlphaClip master shader (GLSL ES 3.0): planar YUV 4:2:0 (three single-channel R8 textures) plus optional alpha
 // -> PREMULTIPLIED RGBA at the picture's size. The optional second pass is alphaclip_edge.frag.glsl.
 //
-// This is the "one source" of design section 8.3. The WebGL preview (tools/preview) uses this file as it is. The Unity
-// variant (bindings/unity/package/Runtime/Resources/AlphaClip/YuvToRgb.shader) is still written by hand: until the
-// generator exists the two must be kept equal line for line, and core/tests/test_preview.py compares what both draw.
+// This is the "one source" of design section 8.3. The WebGL preview (tools/preview) uses this file as it is; the Godot
+// variant is generated from it by shaders/generate.py (which also says what a master source may contain: the
+// `// filter:` notes on the sampler lines below are read by it). The Unity variant
+// (bindings/unity/package/Runtime/Resources/AlphaClip/YuvToRgb.shader) is still written by hand: until the generator
+// has a Unity backend the two must be kept equal line for line, and core/tests/test_preview.py compares what both draw.
 //
 // Textures (all R8, never sRGB, clamp to edge, no mipmaps; rows top first):
 //   uTexY  luma, coded w x h, NEAREST          uTexU / uTexV  chroma, ((w+1)/2) x ((h+1)/2), LINEAR
@@ -38,11 +40,11 @@
 precision highp float;
 precision highp sampler2D;
 
-uniform sampler2D uTexY;
-uniform sampler2D uTexU;
-uniform sampler2D uTexV;
-uniform sampler2D uTexA;
-uniform sampler2D uTexLut;
+uniform sampler2D uTexY;    // filter: nearest
+uniform sampler2D uTexU;    // filter: linear
+uniform sampler2D uTexV;    // filter: linear
+uniform sampler2D uTexA;    // filter: nearest
+uniform sampler2D uTexLut;  // filter: linear
 uniform vec4 uYuvRange;
 uniform vec4 uYuvCoeff;
 uniform float uChromaShift;

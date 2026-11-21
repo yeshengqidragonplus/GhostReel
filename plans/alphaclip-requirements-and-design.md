@@ -1,6 +1,6 @@
 # AlphaClip(暂定名)— 跨引擎透明视频插件:需求与设计方案
 
-- 状态:**草案 v0.2**(v0.1 于 2026-11-04;v0.2 于 2026-11-05 按 [M0 结论](../docs/m0-conclusion.md)修订,改动处都标了「M0」;M1 完成后又在 §7.2、§11、§13.1 补了「M1」标注,见 [M1 结论](../docs/m1-conclusion.md);M2 完成后在 §9.1、§11、§13 补了「M2」标注,见 [M2 结论](../docs/m2-conclusion.md);M3 完成后在 §3、§9.1、§11、§13 补了「M3」标注,见 [M3 结论](../docs/m3-conclusion.md);M4 完成后在 §6.3、§7.2、§8.2、§9.1、§11、§13.1 补了「M4」标注,见 [M4 结论](../docs/m4-conclusion.md);M5 完成后在 §3.3、§11、§13.1 补了「M5」标注,见 [M5 结论](../docs/m5-conclusion.md);M6 实现后在 §3.3、§8.3、§11、§13.1、附录 B 补了「M6」标注,见 [M6 结论](../docs/m6-conclusion.md);M7 实现后在 §3.3、§6.3、§8.2、§8.4、§11、§13.1、附录 B 补了「M7」标注,见 [M7 结论](../docs/m7-conclusion.md))
+- 状态:**草案 v0.2**(v0.1 于 2026-11-04;v0.2 于 2026-11-05 按 [M0 结论](../docs/m0-conclusion.md)修订,改动处都标了「M0」;M1 完成后又在 §7.2、§11、§13.1 补了「M1」标注,见 [M1 结论](../docs/m1-conclusion.md);M2 完成后在 §9.1、§11、§13 补了「M2」标注,见 [M2 结论](../docs/m2-conclusion.md);M3 完成后在 §3、§9.1、§11、§13 补了「M3」标注,见 [M3 结论](../docs/m3-conclusion.md);M4 完成后在 §6.3、§7.2、§8.2、§9.1、§11、§13.1 补了「M4」标注,见 [M4 结论](../docs/m4-conclusion.md);M5 完成后在 §3.3、§11、§13.1 补了「M5」标注,见 [M5 结论](../docs/m5-conclusion.md);M6 实现后在 §3.3、§8.3、§11、§13.1、附录 B 补了「M6」标注,见 [M6 结论](../docs/m6-conclusion.md);M7 实现后在 §3.3、§6.3、§8.2、§8.4、§11、§13.1、附录 B 补了「M7」标注,见 [M7 结论](../docs/m7-conclusion.md);M8 实现后在 §8.3、§9.2、§9.4、§11、附录 B、附录 C 加了 M8 标注,见 [M8 结论](../docs/m8-conclusion.md))
 - 用途:作为新项目的起点文档。新项目里把本文件放进 `docs/`,让 Claude 先读它再动手。
 - 开发节奏:**小步慢做,每个里程碑独立可验证、可随时暂停**(见第 11 节)。
 - 范围:一套 C++ 核心 + Unity / Godot 4 / Cocos Creator 3.x 三个薄绑定 + 离线制作工具。
@@ -286,6 +286,10 @@ void ac_close(ac_player*);
 > **M6:** 主源已经有了:`shaders/alphaclip_yuv_to_rgba.frag.glsl`(第 8.2 节的第 1–3 项),预览页原样使用它(WebGL2 就是 GLSL ES 3.0,不需要生成)。
 > **生成脚本还没有做**,Unity 的 `YuvToRgb.shader` 仍是 M4 手写的那份;两份现在靠测试对齐:`core/tests/test_preview.py` 把预览页画的和 Unity 画的逐像素比,
 > 同一块显卡上着色器输出逐字节相同。生成脚本留到做 Godot / Cocos 之前。
+>
+> **M8:** 生成脚本有了:`shaders/generate.py`,目前**只有 Godot 后端**(主源 → Godot Shading Language;逐行的文本变换,不重排算式,遇到不认识的写法就拒绝)。
+> Godot 的扩展库在构建时生成着色器文本并编进库里,仓库里没有生成物。为此主源的每个采样器行加了 `// filter:` 标注,边缘主源的辅助函数改成带坐标参数(算术不变,
+> 预览页和 Unity 的逐字节比较重新跑过)。**Unity 和 Cocos 的后端还没有**:Unity 的两个着色器仍是手写的,靠 `test_preview.py` 对齐。见 `docs/m8-notes.md`。
 
 ### 8.4 `keyed` 模式的查找表采样
 
@@ -336,6 +340,14 @@ void ac_close(ac_player*);
 - 纹理:用 `ImageTexture` / `RenderingServer` 更新平面纹理;着色器用 Godot Shading Language。
 - 透明合成:把着色器挂在 `CanvasItem` 材质上;3D 场景另做 `ShaderMaterial` 版本。
 
+> **M8:** 做出来的是 `bindings/godot`:GDExtension(godot-cpp 10.0.0-stable;它从 10.x 起不再和 Godot 同号,用 `api_version` 选引擎版本,这里按 4.7 构建),
+> 类是 `AlphaClipStream`(`VideoStream`,`.webm` 直接加载成它)、`AlphaClipStreamPlayback`、`AlphaClipTexture`,引擎自带的 `VideoStreamPlayer` 可以直接播。
+> **与上面的结构不同的一点:** 没有把着色器挂在播放器节点的材质上,而是和 Unity 绑定(M2)一样分两步:先用 `RenderingServer` 的离屏视口把平面画成一张**预乘 RGBA** 贴图
+> (sidecar 要求边缘处理时再过第二遍),`VideoStreamPlayer` 拿到的就是这张贴图;使用者要给节点设一个混合模式为 Premult Alpha 的 `CanvasItemMaterial`。
+> 理由:播放器只认一张贴图;边缘处理必须是单独一遍;缩放直通色素材时不渗色;三端画面可以逐像素对齐(同一块显卡上 M7 的画面和 Unity 逐字节相同)。
+> 3D 用手写的 `addons/alphaclip/shaders/alphaclip_spatial.gdshader`。只在 Windows、Godot 4.7.2 上用官方编辑器程序直接运行工程验证过;
+> 导出的游戏、Android、性能、音频没有做。见 `docs/m8-notes.md` 和 `docs/m8-conclusion.md`。
+
 ### 9.3 Cocos Creator 3.x
 
 - 原生平台:原生引擎扩展(C++ + JSB 绑定),TypeScript 组件 `AlphaClipPlayer`。
@@ -353,6 +365,9 @@ void ac_close(ac_player*);
 
 > **M3 对这张表的状态(Unity 绑定):** 生命周期(销毁 ⇒ `ac_close`)已在 Unity 编辑器和 Pixel 6a 上跑通(含加载 StreamingAssets 期间销毁物体);
 > "进后台暂停"目前只靠"队列满了解码线程自己停",没有单独实现,也没有在设备上验证;并发上限与降级为静态首帧(FR-10)没做;日志:Unity 绑定的错误日志统一带 `AlphaClipPlayer: ` 前缀、文本含核心的 `ac_last_error`,跨引擎的统一前缀等有第二个绑定时再定。见 `docs/m3-conclusion.md`。
+>
+> **M8 对这张表的状态(Godot 绑定):** 生命周期:回放销毁 ⇒ `ac_close`,300 次创建销毁之后回放、核心播放器、贴图的计数都归零;暂停:`VideoStreamPlayer` 的暂停和场景树暂停
+> 都会停住时钟(测过),"应用切后台"没有单独验证;并发上限没做;日志:错误以 `AlphaClip: ` 开头并带 `ac_last_error` 的文本(Unity 绑定的前缀是 `AlphaClipPlayer: `,两边还没有统一)。
 
 ## 10. 测试与质量
 
@@ -379,7 +394,7 @@ void ac_close(ac_player*);
 | **M5 制作工具** ✅ | `encode` / `inspect` / `verify` 命令行 | 一条命令把素材变成可播放的包。**已完成(2026-11-06 实现并验证,2026-11-10 定稿),结论见 `docs/m5-conclusion.md`**(Windows;外部 ffmpeg 编码,颜色默认预乘;`test_authoring.py` 181 项、3600 例变异、工具生成的四个片子过了 M4 的 Unity 矩阵 151/151 × 2;Pixel 6a、Unity 6 / URP / HDRP 上用工具生成的片子、真实素材、1080p 和编码速度、消毒器运行、自带编码器、扩边未做) |
 | **M6 预览页** ✅ | 本地 WebGL 预览,和 Unity 渲染对比 | 预览与引擎结果肉眼一致。**已完成(2026-11-15 实现、验证并定稿),结论见 `docs/m6-conclusion.md`**(Windows;`alphaclip preview`:exe 里的本地服务用原生核心解码,WebGL2 页面用着色器主源画;`test_preview.py` 177 项在 Chrome 156 / Edge 157 上通过;与 Unity 2022.3.62f2 内置管线在同一块显卡上着色器输出逐字节相同、合成最多差 1 级,Gamma 和 Linear;"肉眼一致"以这些数字、对比图和用户的定稿为准;其他浏览器、URP / UI 路径 / Unity 6 / 真机上的对比、真实素材、性能、着色器生成脚本未做) |
 | **M7 边缘与 keyed** ✅ | 边缘后处理;绿幕 + 查找表抠图与生成器 | 质量指标达标,有对比图。**已完成(2026-11-20 实现、验证,并由用户按现状定稿:质量指标只达到一部分),结论见 `docs/m7-conclusion.md`**(Windows;keyed 的表由核心按 sidecar 的参数生成,没有表文件;`alphaclip key` 自动量参数;边缘处理是单独一遍;预览页和 Unity 2022.3.62f2 在同一块显卡上逐字节相同;**事先定的四条质量指标,四个合成样本片没有一个全部达到**:幕布干净、主体不穿、中性色和暖色主体的合成误差达到了,软边 alpha 误差和颜色杂的主体的软边偏硬没有达到,原因是逐像素抠图的固有歧义;真实绿幕素材、硬边、设备、Unity 6 / URP / UI 路径、耗时未做) |
-| **M8 Godot** | GDExtension,`VideoStreamPlayer` 可用 | 示例场景里播放透明视频 |
+| **M8 Godot** ✅ | GDExtension,`VideoStreamPlayer` 可用 | 示例场景里播放透明视频。**已完成(2026-11-20 实现、验证并定稿),结论见 `docs/m8-conclusion.md`**(Windows,官方 Godot 4.7.2 直接运行工程;`test_godot.py` 129 项在五种渲染配置上通过;同一块显卡上 M7 的画面与 Unity 逐字节相同、其余最多差 1 级;两个着色器由 `shaders/generate.py` 从主源生成;导出的游戏、Android、其他 Godot 版本、性能、音频未做;Compatibility 渲染器的 3D 软边暗约 2 级,没有达到 M4 的限值) |
 | **M9 Cocos** | 原生扩展 + TS 组件 | 示例工程里播放透明视频 |
 | **M10 扩展平台** | iOS / macOS / Cocos Web / WebGL(按需) | 每个平台单独评估 |
 | **可选** | 音频、AV1、原生硬解通道(MediaCodec) | 按需求单独立项 |
@@ -468,6 +483,8 @@ alphaclip/
 > `core/spikes/`(M0 的一次性代码,不在上图里)、`tools/cli`、`bindings/unity/{package,TestProject,scripts}`、`samples/{m0,m1}`。**本文档本身仍在 `plans/`,没有移进 `docs/`**
 > (CLAUDE.md 和各结论文档都按 `plans/` 引用它,要移的话要一起改链接)。还没建的有 `shaders/`、`bindings/{godot,cocos}`、`tools/preview`。构建产物在 `build/`(git 忽略)。
 >
+> **M8 之后(2026-11-20):** `bindings/godot` 已建(`src`、`scripts`、Godot 工程 `project`、子模块 `third_party/godot-cpp`);`shaders/generate.py` 是着色器生成脚本(只有 Godot 后端);`core/tests/test_godot.py` 是它们的测试;`docs/` 多了 M8 的笔记和结论(已定稿)。还没建的只剩 `bindings/cocos`。
+>
 > **M7 之后(2026-11-20):** `shaders/` 里有两个主源(第一遍和边缘处理),`samples/` 多了 `m7`,`docs/` 多了 M7 的笔记和结论(已定稿);`core/tests/reference.py` 是测试共用的着色器 CPU 参考;`core/spikes/m7_keying/` 是两个一次性的实验脚本。
 >
 > **M6 之后(2026-11-15):** `shaders/`(只有着色器主源,没有生成脚本)和 `tools/preview/www`(预览页)已建;`docs/` 里现在有 M0–M6 的结论和 M1–M6 的笔记,`samples/` 多了 `m4`。还没建的只剩 `bindings/{godot,cocos}`。
@@ -478,7 +495,7 @@ alphaclip/
 |---|---|
 | Unity | 已装,编辑器在 `D:\Program Files\Unity\Hub\Editor`:2022.3.20f1c1、2022.3.62f2(都自带 NDK r23b)、6000.2.10f1、6000.3.2f1(后两者没装 Android 模块;**M3:** 2022.3.62f2 的 Android 模块已装,用它构建并在真机上跑过 APK;你自己的 MergeX2 工程可能同时在一个 2022.3.62f2 编辑器里开着) |
 | Cocos Creator | 3.8.8,`C:\ProgramData\cocos\editors\Creator\3.8.8` |
-| Godot | 4.7,`D:\Tools\godot-4.7` |
+| Godot | 官方 4.7.2 编辑器在 `E:\Tools\Godot_v4.7.2-stable_win64`(没有装导出模板);`D:\Tools\godot-4.7` 是引擎的源码(4.7.2),M8 核对接口用的是它 |
 | Android SDK | `E:\AndroidSDK`;`ndk-bundle` 是空壳。M0 装了 NDK r30:`E:\AndroidSDK\ndk\30.0.16248370`;M3 用到 `build-tools\35.0.0`(zipalign、aapt2)和 `platform-tools\adb.exe` |
 | Gradle 缓存(M3 新增) | `E:\Tools\gradle-home`,277.5 MB、988 个文件(Android Gradle Plugin 7.4.2 及依赖,你同意后下载;只通过 `GRADLE_USER_HOME` 给 Android 构建用) |
 | 真机 | Pixel 6a(adb 已连接;M0、M1、M3 在上面跑过,Android 15 / API 35,Mali-G78,Vulkan,4 KB 页;每次往上装东西都要先问你) |
