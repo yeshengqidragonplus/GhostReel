@@ -357,6 +357,8 @@ void ac_close(ac_player*);
 - 纹理:通过引擎提供的纹理更新接口上传平面数据;材质用自定义 `.effect`。
 - Web 平台:**不走原生库**,单独做一个 TypeScript 实现(浏览器自带 WebCodecs 或 WASM 版 libvpx),放在后期里程碑,先不承诺。
 
+> **M10(2026-12-01,只评估、没有做):** Cocos 的原生插件机制没有 web 平台;Cocos 3.8 官方文档有"自定义加载 wasm"的做法,所以 Web 上可行的路是"把核心编成 WebAssembly,在 `alphaclipNative` 这个脚本对象(`AlphaClipNative.ts` 里定义的那张函数表)后面换成 WASM 实现"(同步解码接口 `ac_decode_next`,不用线程),脚本侧和 effect 不用动;浏览器自带的 WebCodecs 不作主路径。要做需要先下载 Emscripten。见 `docs/m10-assessment.md`;用户选了不做。
+
 > **M9(2026-11-25 实现,2026-12-01 定稿):** 做出来的是 `bindings/cocos/project` 里的两部分:原生插件 `native/plugins/alphaclip`(引擎的原生插件机制,`cc_plugin.json`;JSB 胶水由游戏工程自己的编译器编,核心是带 C 接口的**预编译共享库**,和 Unity 包里的是同一个二进制)和脚本 `assets/alphaclip`(`AlphaClipPlayer` 等)。
 > **与上面的结构不同的一点**(和 M2、M8 相同的偏离):不是把自定义 effect 直接挂在显示它的渲染组件上,而是先离屏画成一张**预乘 RGBA** 的 `RenderTexture`(sidecar 要求边缘处理时两遍),精灵用手写的预乘混合 effect 显示它。平面数据每帧由胶水拷进脚本的 `Uint8Array`,再用 `Texture2D.uploadData` 上传。
 > 在 Windows 原生构建上验证过(GLES3 和 Vulkan 两个后端,`test_cocos.py` 109 项;Vulkan 和 Unity 在同一块显卡上,M7 的画面逐字节相同)。**Android:Pixel 6a(GLES3,Mali-G78)上跑了同一套 109 项(2026-12-01),通过;**每打开一个片子进程内存会留下一截:Vulkan 上约 0.4 MB(要同时有"新建的 RenderTexture"和"相机往里画",复用 RenderTexture 就没有,用引擎自己的对照验证过),手机的 GLES3 上每次只有 5–8 KB 且和是否复用无关;没有修,"按尺寸复用 RenderTexture"用户选了先不做(2026-12-01),等 Android 上启用 Vulkan 或真实使用里反复打开关闭很多时再做。16 KB 页只要求我们自己写的库(`libalphaclip.so` 是 0x4000);引擎自己的库(`libcocos.so`)不归我们管(用户 2026-12-01 的决定)。只在原生构建里能用,编辑器预览和 Web 不行。见 `docs/m9-notes.md` 和 `docs/m9-conclusion.md`。
@@ -405,7 +407,7 @@ void ac_close(ac_player*);
 | **M7 边缘与 keyed** ✅ | 边缘后处理;绿幕 + 查找表抠图与生成器 | 质量指标达标,有对比图。**已完成(2026-11-20 实现、验证,并由用户按现状定稿:质量指标只达到一部分),结论见 `docs/m7-conclusion.md`**(Windows;keyed 的表由核心按 sidecar 的参数生成,没有表文件;`alphaclip key` 自动量参数;边缘处理是单独一遍;预览页和 Unity 2022.3.62f2 在同一块显卡上逐字节相同;**事先定的四条质量指标,四个合成样本片没有一个全部达到**:幕布干净、主体不穿、中性色和暖色主体的合成误差达到了,软边 alpha 误差和颜色杂的主体的软边偏硬没有达到,原因是逐像素抠图的固有歧义;真实绿幕素材、硬边、设备、Unity 6 / URP / UI 路径、耗时未做) |
 | **M8 Godot** ✅ | GDExtension,`VideoStreamPlayer` 可用 | 示例场景里播放透明视频。**已完成(2026-11-20 实现、验证并定稿),结论见 `docs/m8-conclusion.md`**(Windows,官方 Godot 4.7.2 直接运行工程;`test_godot.py` 129 项在五种渲染配置上通过;同一块显卡上 M7 的画面与 Unity 逐字节相同、其余最多差 1 级;两个着色器由 `shaders/generate.py` 从主源生成;导出的游戏、Android、其他 Godot 版本、性能、音频未做;Compatibility 渲染器的 3D 软边暗约 2 级,没有达到 M4 的限值) |
 | **M9 Cocos** ✅ | 原生扩展 + TS 组件 | 示例工程里播放透明视频。**已完成(2026-11-25 实现、验证,2026-12-01 由用户按现状定稿),结论见 `docs/m9-conclusion.md`**(Cocos Creator 3.8.8;Windows 原生构建上 `test_cocos.py` 109 项在 GLES3 和 Vulkan 两个后端通过,Vulkan 上与 Unity 同一块显卡、M7 的画面逐字节相同,示例场景有截图;**Pixel 6a(GLES3)上也跑了同一套 109 项(2026-12-01,最后一遍 109/109,和 Unity 最多差 2 级,正好是限值)**;每次打开片子留下进程内存:Vulkan 上约 0.4 MB(复用 RenderTexture 可以止住,用引擎自己的对照验证过,没有做进绑定;用户选了先不做),手机的 GLES3 上没有这个问题;16 KB 页只管我们自己的库,引擎库不归我们管;Android 上的 Vulkan、手机屏幕上的示例场景、Release 构建、3D、性能、实例上限、切后台未做,只记在结论里) |
-| **M10 扩展平台** | iOS / macOS / Cocos Web / WebGL(按需) | 每个平台单独评估 |
+| **M10 扩展平台** ✅ | iOS / macOS / Cocos Web / WebGL(按需) | 每个平台单独评估。**已完成(2026-12-01,只做了评估,用户选了"到此为止"),结论见 `docs/m10-assessment.md`**(没有写任何平台的代码、没有下载任何东西。iOS / macOS:三个引擎的官方文档都要求 Mac + Xcode,这台电脑没有,做不了也验证不了;Web:能在这台电脑上做的是"核心编成 WebAssembly + Cocos Web"(要先下载 Emscripten,没装),Unity WebGL 和 Godot Web 太重,浏览器自带解码不作主路径;以上都**没有做**) |
 | **可选** | 音频、AV1、原生硬解通道(MediaCodec) | 按需求单独立项 |
 
 ## 12. 许可与合规
