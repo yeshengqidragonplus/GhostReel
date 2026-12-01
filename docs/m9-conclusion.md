@@ -1,18 +1,18 @@
 # M9 结论
 
-状态:**草稿,未定稿**(2026-11-25 起草,2026-12-01 补上 Pixel 6a 上的运行和内存问题的分析)· 对应设计文档 §11 的 M9:Cocos,原生扩展 + TS 组件,完成标准"示例工程里播放透明视频"。
-**Pixel 6a 上的运行已经做了**(2026-12-01,三遍,最后一遍用的是最终代码,109/109;应用已从手机上卸载)。内存问题你选了**建议 A:现在不做**(2026-12-01)。剩下的只有你的定稿。
+状态:**定稿**(2026-12-01,用户确认;2026-11-25 起草,2026-12-01 补上 Pixel 6a 上的运行和内存问题的分析)· 对应设计文档 §11 的 M9:Cocos,原生扩展 + TS 组件,完成标准"示例工程里播放透明视频"。
+**Pixel 6a 上的运行已经做了**(2026-12-01,三遍,最后一遍用的是最终代码,109/109;应用已从手机上卸载)。内存问题你选了**建议 A:现在不做**(2026-12-01),你定稿了。
 设计决定、本机的构建条件、测试方法和踩过的坑见 [m9-notes.md](m9-notes.md)。
 
 ## 一句话结论
 
-**Cocos Creator 3.8.8 的原生构建里,`AlphaClipPlayer` 能播放我们的透明视频了:Windows(GLES3、Vulkan 两个后端)和 Pixel 6a(GLES3,Mali-G78)上,示例场景和 109 项测试都通过。**
+**Cocos Creator 3.8.8 的原生构建里,`AlphaClipPlayer` 能播放我们的透明视频了:Windows(GLES3、Vulkan 两个后端)和 Pixel 6a(GLES3,Mali-G78)上 109 项测试都通过;Windows 上示例场景有画面(手机屏幕上的示例场景没有人看过)。**
 画面和其他三端对得上:着色器输出对 CPU 参考最多差 1 个灰度级;用 Vulkan 后端时和 Unity 在同一块显卡(RTX 4060)上,M7 的 20 张画面**逐字节相同**,其余最多差 1 级;
 在手机上(另一块 GPU)和 Unity 最多差 2 级,平均 ≤ 0.022。两个着色器是生成脚本的 Cocos 后端从 `shaders/` 的主源生成的。
 
 **内存问题我量清楚了:** 在 Windows 的 Vulkan 后端上,每打开并画过一个片子,进程内存涨约 0.44 MB,**根源是"给一张新建的 RenderTexture 挂相机画一次";复用同一张 RenderTexture 就不涨**(对照:约 −1 KB)。
 **在 Pixel 6a(GLES3)上这个问题不存在**:四种做法每次都只涨 5–8 KB,彼此没有差别。我建议先不做、你选了这个(A),见"内存问题:数据和建议"一节。
-**另一个没解决的:** Android 上引擎库 `libcocos.so` 的段对齐不满足 16 KB 页的要求。
+**16 KB 页:** 只管我们自己的库(你的决定):`libalphaclip.so` 是 0x4000,满足。引擎自己的库不归我们管。
 完成标准里的"播放透明视频",我给的是数字和截图;这一条以你的定稿为准。
 
 ## 证据(Windows 10、Cocos Creator 3.8.8、MSVC 14.44 的 Debug 构建;手机是 Pixel 6a,Android 15,Debug APK)
@@ -110,7 +110,7 @@
 - **Android 上的 Vulkan:**APK 只开了 GLES3。Vulkan 在手机上的画面和内存没有测。
 - **手机上的示例场景本身:**手机上跑的是测试入口(同一份游戏代码,`jobs.json` 触发),没有让示例场景在手机屏幕上显示、没有人看过。
 - **性能:**没有量(手机和 Windows 都没有)。每帧每个平面有一次拷进脚本数组的拷贝,引擎上传时再拷一次,然后一到两次离屏绘制。样本片是 320×180 和 640×360;1080p 没有试。
-- **16 KB 页:**`libcocos.so` 是用 NDK r23b 编的(引擎的 C++ 用 r30 编不过),LOAD 段对齐是 0x1000 和 0x4000 混着的,**不满足要求**。有没有既能编过 Cocos 3.8.8 又默认 16 KB 的 NDK(比如 r27 / r28),没有查(要下载)。我们自己的 `libalphaclip.so` 是 0x4000。手机是 4 KB 页,16 KB 页的设备没有试。
+- **16 KB 页:**我们自己的 `libalphaclip.so` 是 0x4000。引擎库 `libcocos.so` 是用 NDK r23b 编的(引擎的 C++ 用 r30 编不过),LOAD 段对齐是 0x1000 和 0x4000 混着的,**这不在我们的范围内**(你的决定:引擎自己的库是引擎的事)。手机是 4 KB 页,没有在 16 KB 页的设备上加载过我们的库。
 - **Release 构建:**没编过。上面全是 Debug。
 - **编辑器界面:**没有操作过。场景是脚本生成的,节点都在代码里建;"把 .webm 拖到组件的 Clip 上"这类操作要你试。编辑器预览和 Web 构建里没有原生核心,组件只会报错(Web 是 M10)。
 - **显卡和系统:**Windows 是 RTX 4060(Vulkan)和同一台机器的 Intel 集显(GLES3,经过 PowerVR 的模拟库);手机是一台 Pixel 6a。macOS、iOS、Linux 没有构建;别的手机没有试。
@@ -125,7 +125,7 @@
 |---|---|
 | ~~Pixel 6a 上运行~~ | **已做(2026-12-01)** |
 | 内存问题:你选了 A(现在不做);要做就是 B(按尺寸复用 RenderTexture),条件见上 | **已定(2026-12-01):A** |
-| Android 的 16 KB 页:找一个能编过 Cocos 3.8.8 的较新 NDK(下载前先问) | 需要时 |
+| ~~Android 的 16 KB 页:找一个能编过 Cocos 3.8.8 的较新 NDK~~ | **不做**(你的决定:引擎自己的库不归我们管) |
 | Android 上用 Vulkan:APK 打开 Vulkan 后,在手机上重跑测试和内存对照 | 需要时;这是改成 B 的触发条件 |
 | Release 构建、性能、3D 的 effect、实例上限、手机上看示例场景 | 需要时 |
 | 生成脚本的 Unity 后端 | 单独做 |
@@ -135,14 +135,20 @@
 - 绑定:`bindings/cocos/project/assets/alphaclip/`(脚本和三个 effect)、`bindings/cocos/project/native/plugins/alphaclip/`(原生插件)。
 - 工程、示例和测试脚本:`bindings/cocos/project/`;构建脚本:`bindings/cocos/scripts/`;说明:`bindings/cocos/README.md`。
 - 生成脚本:`shaders/generate.py` 的 Cocos 后端。测试:`core/tests/test_cocos.py`(109 项,需要 numpy;B – D 需要构建好的游戏,桌面会开一个窗口;**`--device <序列号> [--apk ...] [--uninstall]` 在手机上跑**;`--memory-cycles N [--memory-isolate] --only M` 量内存)。
-- 文档:[m9-notes.md](m9-notes.md)、本文件;`CLAUDE.md` 和设计文档已按"M9 进行中"更新。
+- 文档:[m9-notes.md](m9-notes.md)、本文件;`CLAUDE.md` 和设计文档已按"M9 定稿"更新。
 - 示例场景的截图:`build/m9-demo/demo_vulkan.png`、`demo_gles3.png`;手机测试的日志和结果:`build/m9-device/`(`build/` 不进仓库)。
 - 提交:还没有提交(都在工作区里);没有 push。
 
-## 你的决定
+## 你的决定(2026-12-01)
 
-- **内存问题:A,现在不做**(2026-12-01,你回复"按 A")。
-- **定稿:还没有。**请你看一眼截图、(想的话)把游戏跑起来看一眼,然后告诉我定稿,或者哪里不对。
+- **定稿。** 我把示例场景的截图发给了你,并告诉你游戏的运行命令;你的答复是"M9 定稿,我完全看不出问题"。
+  "示例场景里播放透明视频"这一条以你的定稿为准;我这边的依据仍然是上面的数字和截图,**手机屏幕上的示例场景没有人看过**(手机上跑的是测试入口)。
+- **内存问题:A,现在不做**(你回复"按 A")。
+- **16 KB 页:只管我们自己写的库。**`libalphaclip.so`(和以后我们写的别的库)要满足;Unity、Cocos、Godot 自己的库(这里是 `libcocos.so`)满不满足,是引擎的事,不用管、不用为它去找新的 NDK。
+- **没做的项只记在文档里,不做**(你的话:"暂定的时先写文档里,不做"):按尺寸复用 RenderTexture、Android 上用 Vulkan、手机屏幕上的示例场景、Release 构建、性能、3D 里用画面的 effect、实例上限、"切后台"的处理、音频、编辑器界面里的操作、生成脚本的 Unity 后端。
+  它们记在"没覆盖到的"和"交接"里,不阻塞 M10,也不要当作已经做过;要做,等你说。
+
+示例场景随时可以再跑:
 
 ```powershell
 E:\ToolsProject\GhostReel\bindings\cocos\project\build\windows-vulkan\proj\Debug\alphaclip-cocos.exe

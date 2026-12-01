@@ -291,7 +291,7 @@ void ac_close(ac_player*);
 > Godot 的扩展库在构建时生成着色器文本并编进库里,仓库里没有生成物。为此主源的每个采样器行加了 `// filter:` 标注,边缘主源的辅助函数改成带坐标参数(算术不变,
 > 预览页和 Unity 的逐字节比较重新跑过)。**Unity 和 Cocos 的后端还没有**:Unity 的两个着色器仍是手写的,靠 `test_preview.py` 对齐。见 `docs/m8-notes.md`。
 >
-> **M9(进行中,2026-11-25):** 生成脚本有了 **Cocos 后端**(`generate.py cocos`,产出两个 `.effect`)。和 Godot 不同,生成物**提交在仓库里**(`bindings/cocos/project/assets/alphaclip/shaders`):编辑器要把 effect 当资源导入,测试检查它们和生成脚本的输出一致。
+> **M9(2026-11-25 实现,2026-12-01 定稿):** 生成脚本有了 **Cocos 后端**(`generate.py cocos`,产出两个 `.effect`)。和 Godot 不同,生成物**提交在仓库里**(`bindings/cocos/project/assets/alphaclip/shaders`):编辑器要把 effect 当资源导入,测试检查它们和生成脚本的输出一致。
 > 片元程序仍是主源的文本,有几处是 effect 编译器强制的:uniform 进一个没有隐含填充的块、vec3 用 vec4 承载、入口是返回颜色的 `frag()`、`textureLod` 写成引擎的包装 `fragTextureLod`(唯一一处语句和主源不同,只差这个名字);过滤方式由绑定设在贴图上。主源没有改。**Unity 后端仍然没有。**见 `docs/m9-notes.md`。
 
 ### 8.4 `keyed` 模式的查找表采样
@@ -357,9 +357,9 @@ void ac_close(ac_player*);
 - 纹理:通过引擎提供的纹理更新接口上传平面数据;材质用自定义 `.effect`。
 - Web 平台:**不走原生库**,单独做一个 TypeScript 实现(浏览器自带 WebCodecs 或 WASM 版 libvpx),放在后期里程碑,先不承诺。
 
-> **M9(进行中,2026-11-25,结论是草稿):** 做出来的是 `bindings/cocos/project` 里的两部分:原生插件 `native/plugins/alphaclip`(引擎的原生插件机制,`cc_plugin.json`;JSB 胶水由游戏工程自己的编译器编,核心是带 C 接口的**预编译共享库**,和 Unity 包里的是同一个二进制)和脚本 `assets/alphaclip`(`AlphaClipPlayer` 等)。
+> **M9(2026-11-25 实现,2026-12-01 定稿):** 做出来的是 `bindings/cocos/project` 里的两部分:原生插件 `native/plugins/alphaclip`(引擎的原生插件机制,`cc_plugin.json`;JSB 胶水由游戏工程自己的编译器编,核心是带 C 接口的**预编译共享库**,和 Unity 包里的是同一个二进制)和脚本 `assets/alphaclip`(`AlphaClipPlayer` 等)。
 > **与上面的结构不同的一点**(和 M2、M8 相同的偏离):不是把自定义 effect 直接挂在显示它的渲染组件上,而是先离屏画成一张**预乘 RGBA** 的 `RenderTexture`(sidecar 要求边缘处理时两遍),精灵用手写的预乘混合 effect 显示它。平面数据每帧由胶水拷进脚本的 `Uint8Array`,再用 `Texture2D.uploadData` 上传。
-> 在 Windows 原生构建上验证过(GLES3 和 Vulkan 两个后端,`test_cocos.py` 109 项;Vulkan 和 Unity 在同一块显卡上,M7 的画面逐字节相同)。**Android:Pixel 6a(GLES3,Mali-G78)上跑了同一套 109 项(2026-12-01),通过;**每打开一个片子进程内存会留下一截:Vulkan 上约 0.4 MB(要同时有"新建的 RenderTexture"和"相机往里画",复用 RenderTexture 就没有,用引擎自己的对照验证过),手机的 GLES3 上每次只有 5–8 KB 且和是否复用无关;没有修,"按尺寸复用 RenderTexture"用户选了先不做(2026-12-01),等 Android 上启用 Vulkan 或真实使用里反复打开关闭很多时再做。引擎库 `libcocos.so` 不满足 16 KB 页。只在原生构建里能用,编辑器预览和 Web 不行。见 `docs/m9-notes.md` 和 `docs/m9-conclusion.md`。
+> 在 Windows 原生构建上验证过(GLES3 和 Vulkan 两个后端,`test_cocos.py` 109 项;Vulkan 和 Unity 在同一块显卡上,M7 的画面逐字节相同)。**Android:Pixel 6a(GLES3,Mali-G78)上跑了同一套 109 项(2026-12-01),通过;**每打开一个片子进程内存会留下一截:Vulkan 上约 0.4 MB(要同时有"新建的 RenderTexture"和"相机往里画",复用 RenderTexture 就没有,用引擎自己的对照验证过),手机的 GLES3 上每次只有 5–8 KB 且和是否复用无关;没有修,"按尺寸复用 RenderTexture"用户选了先不做(2026-12-01),等 Android 上启用 Vulkan 或真实使用里反复打开关闭很多时再做。16 KB 页只要求我们自己写的库(`libalphaclip.so` 是 0x4000);引擎自己的库(`libcocos.so`)不归我们管(用户 2026-12-01 的决定)。只在原生构建里能用,编辑器预览和 Web 不行。见 `docs/m9-notes.md` 和 `docs/m9-conclusion.md`。
 
 ### 9.4 绑定层共同行为
 
@@ -376,7 +376,7 @@ void ac_close(ac_player*);
 > **M8 对这张表的状态(Godot 绑定):** 生命周期:回放销毁 ⇒ `ac_close`,300 次创建销毁之后回放、核心播放器、贴图的计数都归零;暂停:`VideoStreamPlayer` 的暂停和场景树暂停
 > 都会停住时钟(测过),"应用切后台"没有单独验证;并发上限没做;日志:错误以 `AlphaClip: ` 开头并带 `ac_last_error` 的文本(Unity 绑定的前缀是 `AlphaClipPlayer: `,两边还没有统一)。
 >
-> **M9 对这张表的状态(Cocos 绑定,进行中):** 生命周期:组件销毁 ⇒ `ac_close`,300 次创建销毁之后播放器、核心片子、贴图对象的计数都归零(但进程内存每次留下一截,见 §9.3 的说明);脚本引擎关闭时胶水关掉所有还开着的片子;暂停:组件的 `pause()` 和 `director.pause()` 都会停住时钟(测过),"应用切后台"没有验证;并发上限没做;日志:错误以 `AlphaClip: ` 开头并带核心的文本(和 Godot 绑定一致)。
+> **M9 对这张表的状态(Cocos 绑定):** 生命周期:组件销毁 ⇒ `ac_close`,300 次创建销毁之后播放器、核心片子、贴图对象的计数都归零(但进程内存每次留下一截,见 §9.3 的说明);脚本引擎关闭时胶水关掉所有还开着的片子;暂停:组件的 `pause()` 和 `director.pause()` 都会停住时钟(测过),"应用切后台"没有验证;并发上限没做;日志:错误以 `AlphaClip: ` 开头并带核心的文本(和 Godot 绑定一致)。
 
 ## 10. 测试与质量
 
@@ -404,7 +404,7 @@ void ac_close(ac_player*);
 | **M6 预览页** ✅ | 本地 WebGL 预览,和 Unity 渲染对比 | 预览与引擎结果肉眼一致。**已完成(2026-11-15 实现、验证并定稿),结论见 `docs/m6-conclusion.md`**(Windows;`alphaclip preview`:exe 里的本地服务用原生核心解码,WebGL2 页面用着色器主源画;`test_preview.py` 177 项在 Chrome 156 / Edge 157 上通过;与 Unity 2022.3.62f2 内置管线在同一块显卡上着色器输出逐字节相同、合成最多差 1 级,Gamma 和 Linear;"肉眼一致"以这些数字、对比图和用户的定稿为准;其他浏览器、URP / UI 路径 / Unity 6 / 真机上的对比、真实素材、性能、着色器生成脚本未做) |
 | **M7 边缘与 keyed** ✅ | 边缘后处理;绿幕 + 查找表抠图与生成器 | 质量指标达标,有对比图。**已完成(2026-11-20 实现、验证,并由用户按现状定稿:质量指标只达到一部分),结论见 `docs/m7-conclusion.md`**(Windows;keyed 的表由核心按 sidecar 的参数生成,没有表文件;`alphaclip key` 自动量参数;边缘处理是单独一遍;预览页和 Unity 2022.3.62f2 在同一块显卡上逐字节相同;**事先定的四条质量指标,四个合成样本片没有一个全部达到**:幕布干净、主体不穿、中性色和暖色主体的合成误差达到了,软边 alpha 误差和颜色杂的主体的软边偏硬没有达到,原因是逐像素抠图的固有歧义;真实绿幕素材、硬边、设备、Unity 6 / URP / UI 路径、耗时未做) |
 | **M8 Godot** ✅ | GDExtension,`VideoStreamPlayer` 可用 | 示例场景里播放透明视频。**已完成(2026-11-20 实现、验证并定稿),结论见 `docs/m8-conclusion.md`**(Windows,官方 Godot 4.7.2 直接运行工程;`test_godot.py` 129 项在五种渲染配置上通过;同一块显卡上 M7 的画面与 Unity 逐字节相同、其余最多差 1 级;两个着色器由 `shaders/generate.py` 从主源生成;导出的游戏、Android、其他 Godot 版本、性能、音频未做;Compatibility 渲染器的 3D 软边暗约 2 级,没有达到 M4 的限值) |
-| **M9 Cocos** 🚧 | 原生扩展 + TS 组件 | 示例工程里播放透明视频。**进行中(2026-11-25 开始),未定稿,草稿见 `docs/m9-conclusion.md`**(Cocos Creator 3.8.8;Windows 原生构建上 `test_cocos.py` 109 项在 GLES3 和 Vulkan 两个后端通过,Vulkan 上与 Unity 同一块显卡、M7 的画面逐字节相同,示例场景有截图;**Pixel 6a(GLES3)上也跑了同一套 109 项(2026-12-01,最后一遍 109/109,和 Unity 最多差 2 级,正好是限值)**;每次打开片子留下进程内存:Vulkan 上约 0.4 MB(复用 RenderTexture 可以止住,用引擎自己的对照验证过,没有做进绑定;用户选了先不做),手机的 GLES3 上没有这个问题;引擎库用 NDK r23b 编出来不满足 16 KB 页;Release 构建、3D、性能未做) |
+| **M9 Cocos** ✅ | 原生扩展 + TS 组件 | 示例工程里播放透明视频。**已完成(2026-11-25 实现、验证,2026-12-01 由用户按现状定稿),结论见 `docs/m9-conclusion.md`**(Cocos Creator 3.8.8;Windows 原生构建上 `test_cocos.py` 109 项在 GLES3 和 Vulkan 两个后端通过,Vulkan 上与 Unity 同一块显卡、M7 的画面逐字节相同,示例场景有截图;**Pixel 6a(GLES3)上也跑了同一套 109 项(2026-12-01,最后一遍 109/109,和 Unity 最多差 2 级,正好是限值)**;每次打开片子留下进程内存:Vulkan 上约 0.4 MB(复用 RenderTexture 可以止住,用引擎自己的对照验证过,没有做进绑定;用户选了先不做),手机的 GLES3 上没有这个问题;16 KB 页只管我们自己的库,引擎库不归我们管;Android 上的 Vulkan、手机屏幕上的示例场景、Release 构建、3D、性能、实例上限、切后台未做,只记在结论里) |
 | **M10 扩展平台** | iOS / macOS / Cocos Web / WebGL(按需) | 每个平台单独评估 |
 | **可选** | 音频、AV1、原生硬解通道(MediaCodec) | 按需求单独立项 |
 
@@ -492,7 +492,7 @@ alphaclip/
 > `core/spikes/`(M0 的一次性代码,不在上图里)、`tools/cli`、`bindings/unity/{package,TestProject,scripts}`、`samples/{m0,m1}`。**本文档本身仍在 `plans/`,没有移进 `docs/`**
 > (CLAUDE.md 和各结论文档都按 `plans/` 引用它,要移的话要一起改链接)。还没建的有 `shaders/`、`bindings/{godot,cocos}`、`tools/preview`。构建产物在 `build/`(git 忽略)。
 >
-> **M9 进行中(2026-11-25):** `bindings/cocos` 已建(`project` 是 Cocos Creator 工程,绑定在它的 `assets/alphaclip` 和 `native/plugins/alphaclip` 里;`scripts` 是构建脚本);`shaders/generate.py` 多了 Cocos 后端;`core/tests/test_cocos.py` 是测试;`docs/` 多了 M9 的笔记和结论草稿。上图里的目录现在都有了。
+> **M9 之后(2026-12-01):** `bindings/cocos` 已建(`project` 是 Cocos Creator 工程,绑定在它的 `assets/alphaclip` 和 `native/plugins/alphaclip` 里;`scripts` 是构建脚本);`shaders/generate.py` 多了 Cocos 后端;`core/tests/test_cocos.py` 是测试;`docs/` 多了 M9 的笔记和结论(已定稿)。上图里的目录现在都有了。
 >
 > **M8 之后(2026-11-20):** `bindings/godot` 已建(`src`、`scripts`、Godot 工程 `project`、子模块 `third_party/godot-cpp`);`shaders/generate.py` 是着色器生成脚本(只有 Godot 后端);`core/tests/test_godot.py` 是它们的测试;`docs/` 多了 M8 的笔记和结论(已定稿)。还没建的只剩 `bindings/cocos`。
 >
