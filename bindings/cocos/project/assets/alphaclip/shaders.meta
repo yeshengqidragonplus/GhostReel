@@ -1,0 +1,14 @@
+{
+  "ver": "1.2.0",
+  "importer": "directory",
+  "imported": true,
+  "uuid": "bc3f7803-bd14-409e-88e8-7a1d2ca57f4c",
+  "files": [],
+  "subMetas": {},
+  "userData": {
+    "isBundle": true,
+    "bundleName": "alphaclip-shaders",
+    "bundleConfigID": "default",
+    "priority": 1
+  }
+}

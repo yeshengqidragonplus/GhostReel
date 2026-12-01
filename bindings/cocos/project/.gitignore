@@ -1,0 +1,16 @@
+# Cocos Creator: caches and build output
+library/
+temp/
+local/
+build/
+profiles/
+node_modules/
+
+# the native project the editor generates from its templates on every build (nothing in it is ours)
+native/engine/
+
+# build products copied in by bindings/cocos/scripts/sync_native.sh: the core's shared libraries and its header
+native/plugins/alphaclip/include/
+native/plugins/alphaclip/android/arm64-v8a/libalphaclip.so
+native/plugins/alphaclip/windows/x86_64/alphaclip.dll
+native/plugins/alphaclip/windows/x86_64/alphaclip.lib

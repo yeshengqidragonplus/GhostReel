@@ -1,0 +1,13 @@
+{
+    "name": "alphaclip",
+    "version": "0.1.0",
+    "author": "AlphaClip",
+    "description": "AlphaClip: transparent VP9 / WebM video decoded in software. Registers the script object alphaclipNative.",
+    "engine-version": ">=3.8.0",
+    "modules": [
+        {
+            "target": "alphaclip_cocos"
+        }
+    ],
+    "platforms": ["windows", "android"]
+}

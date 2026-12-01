@@ -1,0 +1,19 @@
+; The exports of alphaclip.dll (core/include/alphaclip.h). bindings/cocos/scripts/sync_native.sh makes the MSVC import
+; library alphaclip.lib from this list with llvm-dlltool and checks it against what the DLL really exports.
+LIBRARY alphaclip.dll
+EXPORTS
+  ac_acquire_frame
+  ac_close
+  ac_decode_next
+  ac_get_info
+  ac_get_lut
+  ac_get_stats
+  ac_last_error
+  ac_open_file
+  ac_open_memory
+  ac_release_frame
+  ac_seek
+  ac_set_loop
+  ac_set_queue_depth
+  ac_start
+  ac_version
